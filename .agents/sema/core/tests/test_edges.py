@@ -1,0 +1,108 @@
+"""Граничные случаи: неоднозначность задачи, переходы, лимит попыток, провал линтера."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from helpers import SemaCLITestCase  # noqa: E402
+
+
+class EdgeCaseTest(SemaCLITestCase):
+    def test_ambiguous_continue_requires_id(self) -> None:
+        self.cli("new", "Задача один", "--target", self.target, "--stack", "python")
+        self.cli("new", "Задача два", "--target", self.target, "--stack", "python")
+        first = self.task_ids()[0]
+        self.cli("configure", first, "--tests", "no", "--design", "none")
+        second = [item for item in self.task_ids() if item != first][0]
+        self.cli("configure", second, "--tests", "no", "--design", "none")
+
+        result = self.cli("next", expect=None)
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("Несколько активных задач", result.stdout)
+
+        explicit = self.cli("next", first, expect=0)
+        self.assertIn(f"Задача: {first}", explicit.stdout)
+
+    def test_status_without_id_lists_all(self) -> None:
+        self.cli("new", "Задача один", "--target", self.target, "--stack", "python")
+        self.cli("new", "Задача два", "--target", self.target, "--stack", "python")
+        out = self.cli("status", expect=0)
+        self.assertIn("← последняя", out.stdout)
+        for task_id in self.task_ids():
+            self.assertIn(task_id, out.stdout)
+
+    def test_invalid_transition_rejected(self) -> None:
+        self.cli("new", "Плохой переход", "--target", self.target, "--stack", "python")
+        task_id = self.only_task()
+        result = self.cli("advance", task_id, "--to", "done", expect=None)
+        self.assertEqual(result.returncode, 5)
+        self.assertIn("Недопустимый переход", result.stderr)
+
+    def test_retry_limit(self) -> None:
+        (self.target / "main.py").write_text("x = 1\n", encoding="utf-8")
+        self.cli("new", "Лимит попыток", "--target", self.target, "--stack", "python")
+        task_id = self.only_task()
+        self.cli("configure", task_id, "--tests", "no", "--design", "none")
+        self.cli("criteria", "set", task_id, "--text", "ok")
+        self.cli("criteria", "freeze", task_id)
+
+        self.cli("retry", task_id, "--text", "патч 1", expect=0)
+        self.cli("retry", task_id, "--text", "патч 2", expect=0)
+        result = self.cli("retry", task_id, "--text", "патч 3", expect=None)
+        self.assertEqual(result.returncode, 5)
+        self.assertIn("Попытки исчерпаны", result.stderr)
+
+        state = json.loads((self.root / "runs" / task_id / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["status"], "failed")
+
+    def test_lint_failure_keeps_stage_and_writes_report(self) -> None:
+        (self.target / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+        self.cli("new", "Сломанный файл", "--target", self.target, "--stack", "python")
+        task_id = self.only_task()
+        self.cli("configure", task_id, "--tests", "no", "--design", "none")
+        self.cli("criteria", "set", task_id, "--text", "код компилируется")
+        self.cli("criteria", "freeze", task_id)
+        self.cli("advance", task_id)
+
+        result = self.cli("lint", task_id, expect=None)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+        state = json.loads((self.root / "runs" / task_id / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["stage"], "linter")
+        self.assertTrue((self.root / "runs" / task_id / "reports" / "lint-1.md").exists())
+
+        self.cli("retry", task_id, "--text", "## 👎 Анти-паттерны\n* 🛑 [Синтаксис]: закрой скобку.")
+        state = json.loads((self.root / "runs" / task_id / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["stage"], "worker")
+        self.assertEqual(state["attempt"], 2)
+        self.assertTrue((self.root / "runs" / task_id / "patches" / "attempt-2.md").exists())
+
+    def test_knowledge_merge_rejects_empty_patch(self) -> None:
+        self.cli("new", "Пустой патч", "--target", self.target, "--stack", "python")
+        task_id = self.only_task()
+        result = self.cli("knowledge", "merge", task_id, "--file", "-", stdin="   ", expect=None)
+        self.assertEqual(result.returncode, 5)
+        self.assertIn("нет правил", result.stderr)
+
+    def test_knowledge_merge_dedupes_and_bumps_weight(self) -> None:
+        self.cli("new", "Дедупликация", "--target", self.target, "--stack", "python")
+        task_id = self.only_task()
+        patch = (
+            "## 👎 Анти-паттерны\n"
+            "* 🛑 [Магия]: не используй магические числа. *Контекст: тест.*\n"
+        )
+        self.cli("knowledge", "merge", task_id, "--file", "-", "--target", "programming/go.md", stdin=patch)
+        self.cli("knowledge", "merge", task_id, "--file", "-", "--target", "programming/go.md", stdin=patch)
+
+        text = (self.root / "expertise" / "programming" / "go.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count("[Магия]"), 1)
+        self.assertIn("вес 2", text)
+
+
+if __name__ == "__main__":
+    import unittest
+
+    unittest.main()

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "agents": [
+    {
+      "id": "general-worker",
+      "name": "Универсальный воркер",
+      "domain": "any",
+      "stack": [],
+      "tags": ["general"],
+      "profile": "profiles/general-worker.md",
+      "created": "2026-10-29",
+      "stats": {
+        "runs": 0,
+        "success": 0,
+        "fail": 0
+      }
+    }
+  ]
+}

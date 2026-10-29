@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "max_attempts": 3,
+  "context_files_max": 3,
+  "context_lines_max": 80,
+  "expertise_max_bytes": 65536,
+  "expertise_max_rules": 120,
+  "command_timeout": 600,
+  "snapshot_max_file_bytes": 2097152,
+  "snapshot_max_total_bytes": 20971520,
+  "sandbox": {
+    "mode": "auto",
+    "images": {
+      "php": "php:8.3-cli",
+      "python": "python:3.12-slim",
+      "js": "node:22-slim",
+      "go": "golang:1.23"
+    }
+  }
+}
