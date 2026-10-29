@@ -26,7 +26,6 @@ from state import SemaError
 POLICY_DIR = SEMA_ROOT / "policy"
 DEFAULTS_PATH = POLICY_DIR / "defaults.json"
 PROJECT_POLICY_PATH = POLICY_DIR / "project.json"
-BACKUP_DIR = SEMA_ROOT / "backups"
 
 _PATH_TOKEN = re.compile(r"^[A-Za-z]:[\\/]|^[\\/]|^\.{1,2}[\\/]|[\\/]")
 _URL = re.compile(r"^(https?|git|ssh)://|^git@", re.IGNORECASE)
@@ -421,7 +420,9 @@ def sync_hosts(project: Path, *, policy: Policy | None = None) -> dict:
     """Дописать правила и хуки в конфиги хостов, сохранив остальное."""
     project = project.expanduser().resolve()
     pol = policy or Policy.for_root(project)
-    backup_dir = BACKUP_DIR / now_iso().replace(":", "-").replace(" ", "_")
+    backup_dir = (
+        project / ".agents" / "sema" / "backups"
+    ) / now_iso().replace(":", "-").replace(" ", "_")
     result = {"claude": "", "opencode": [], "backup": ""}
 
     # Claude Code: settings.json + PreToolUse.

@@ -87,6 +87,10 @@ sh sema install ~/projects/myapp
 
 Заодно `init --apply` синхронизирует правила и хуки OpenCode/Claude Code с политикой.
 
+Переустановка `sema.cmd install D:\Projects\myapp --force` не теряет данные:
+`runs/`, `workflows/`, `policy/project.json`, профили агентов и `backups/`
+сохраняются и возвращаются на место.
+
 Распознаются стеки: php, js/ts, python, go, rust, java/kotlin, c#/c/c++, ruby, swift,
 godot (GDScript). Если манифест лежит в подкаталоге (например, `Prototype/project.godot`),
 `init` находит его и указывает подпроект и каталоги со скриптами.
