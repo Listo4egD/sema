@@ -179,9 +179,11 @@ SSH/GPG, облачные конфиги, токены пакетных мене
 
 Правила в конфиге — только декларация. Реальная блокировка:
 
-- **OpenCode** — плагин вызывает `core/hooks/guard.py` на `tool.execute.before`
-  (read/write/edit/patch/grep/glob/list/shell) и на `permission.evaluate`;
-  запрет — исключение с причиной;
+- **OpenCode 2** — плагин `.opencode/plugins/sema-policy/` на `permission.hook("evaluate")`
+  ставит `effect: deny` с причиной, а `tool.hook("execute.before")` дополнительно
+  не даёт запустить инструмент (read/write/edit/patch/grep/glob/list/shell,
+  external_directory); оба вызывают `core/hooks/guard.py`. Для OpenCode 1 остаётся
+  совместимый `tool.execute.before`;
 - **Claude Code** — `settings.json` получает deny-правила `Read/Edit` и
   `PreToolUse`-хук; при запрете хук пишет причину в stderr и завершается кодом 2.
 
