@@ -23,6 +23,7 @@ MARKERS: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("python", ("pyproject.toml", "requirements.txt", "setup.py", "manage.py"), ("*.py",)),
     ("rust", ("Cargo.toml",), ("*.rs",)),
     ("java", ("pom.xml", "build.gradle", "build.gradle.kts"), ("*.java",)),
+    ("godot", ("project.godot",), ("*.gd",)),
 ]
 
 

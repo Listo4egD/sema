@@ -245,12 +245,15 @@ def slice_context(
     extra_domains: list[str] | None = None,
 ) -> tuple[Path, str]:
     cfg = load_config()
+    extra = [item for item in (extra_domains or []) if item]
+    if (EXPERTISE_DIR / "project.md").exists() and "project" not in extra:
+        extra.append("project")
     rows = match(
         " ".join([title or "", task_text or ""]),
         domain=domain,
         stack=stack,
         tags=tags,
-        extra_domains=extra_domains,
+        extra_domains=extra,
     )
     probe = tokens(" ".join([title or "", task_text or ""]))
     max_lines = int(cfg.get("context_lines_max", 80))

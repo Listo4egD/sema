@@ -17,7 +17,7 @@
 ```
 .agents/sema/
 ├── core/            ядро (Python stdlib): cli, state, expertise, registry, toolchain,
-│                    snapshots, reports, install + tests/
+│                    snapshots, reports, install, analyze + tests/
 ├── expertise/       библиотека знаний: index.md + programming/ testing/ design/
 ├── agents/          registry.json + profiles/*.md
 ├── adapters/        исходники агентов и команд для OpenCode 2 и Claude Code
@@ -119,6 +119,9 @@
 ## Расширение
 
 - **Новый домен/стек:** добавь файл в `expertise/` и строку в `index.md`.
+- **Профиль проекта:** `init` анализирует проект детерминированно (без LLM) и создаёт
+  `expertise/project.md`, `expertise/testing/<стек>.md` и, если файла стека нет,
+  `expertise/programming/<стек>.md`. Домен `project` всегда добавляется в срез контекста.
 - **Новый линтер/тест:** допиши правило в `core/toolchain.py` (наличие инструмента проверяется
   автоматически).
 - **Новый профиль агента:** `registry add` или через субагента-ментора.

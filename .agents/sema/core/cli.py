@@ -6,13 +6,14 @@ import argparse
 import sys
 from pathlib import Path
 
+import analyze as analyze_mod
 import expertise
 import registry as registry_mod
 import reports
 import snapshots
 import toolchain
 from install import install as install_project
-from paths import SEMA_ROOT, ensure_utf8, load_config, read_text
+from paths import SEMA_ROOT, ensure_utf8, load_config, project_root, read_text
 from state import (
     STAGE_LABELS,
     STAGES,
@@ -128,6 +129,51 @@ def render_results(results: list[dict], status: str, extra_hint: str = "") -> st
 
 
 # ------------------------------------------------------------------ commands
+HELP_TEXT = """SEMA — самообучающаяся мультиагентная система
+
+Использование: sema <команда> [аргументы]
+
+Задачи
+  new "<задача>" --target <путь>    создать задачу (--stack, --domain, --tests, --design)
+  list                              все задачи проекта
+  status [ид]                       статус задачи или таблица всех задач
+  next | continue [ид]              что делать дальше (действие + команда)
+  configure [ид]                    уточнить флаги: тесты, дизайн, стек, песочница
+  plan note|show [ид]               план задачи
+  criteria set|show|freeze [ид]     критерии приёмки и их заморозка
+  advance [ид] [--to СТАДИЯ]        перейти на следующую стадию
+  slice [ид]                        собрать контекст экспертизы для воркера
+  lint | test [ид]                  запустить линтеры / тесты
+  retry [ид] --file -               новая попытка с патчем ошибок
+  report show|add [ид]              отчёты, находки, аудит
+  finish [ид] ok|fail               завершить задачу
+
+Проект
+  install <путь>                    установить систему в проект
+  init [путь] [--apply]             анализ проекта и генерация экспертизы
+  doctor                            самодиагностика
+
+Знания и агенты
+  knowledge merge|check             слияние правил в экспертизу / проверка файлов
+  registry list|match|add           профили агентов
+
+Снимки
+  snapshot [ид]                     снапшот текущей попытки
+  rollback [ид] --to N              откатить файлы к снапшоту
+  fork [ид] --at N                  ответвить задачу от попытки
+
+Примеры
+  .\\sema.cmd init D:\\Projects\\myapp
+  .\\sema.cmd new "Добавь API заказов" --target D:\\Projects\\myapp --stack php
+  .\\sema.cmd next
+"""
+
+
+def cmd_help(args) -> int:
+    say(HELP_TEXT)
+    return OK
+
+
 def cmd_install(args) -> int:
     info = install_project(args.project, source=args.source, force=args.force)
     say(f"Установлено: {info['root']}")
@@ -145,6 +191,47 @@ def cmd_install(args) -> int:
             say(f"  {line}")
         say("")
         say("Система не меняет .gitignore сама — это решение пользователя.")
+    say("")
+    say(f"Дальше: проанализируй проект и создай экспертизу — {info['root']}")
+    say(f"  python .agents/sema/core/cli.py init \"{info['project']}\"")
+    return OK
+
+
+def cmd_init(args) -> int:
+    target = Path(args.path).expanduser().resolve() if args.path else project_root()
+    analysis = analyze_mod.analyze(target)
+    items = analyze_mod.proposals(analysis)
+
+    say(analyze_mod.render_analysis(analysis))
+    say("")
+    say(analyze_mod.render_proposals(analysis, items))
+
+    if not args.apply:
+        say("")
+        say("Ничего не изменено. Применить:")
+        say(f"  python .agents/sema/core/cli.py init \"{target}\" --apply")
+        return OK
+
+    result = analyze_mod.apply(analysis, items, force=args.force)
+    say("")
+    for rel in result["created"]:
+        say(f"создано: expertise/{rel}")
+    for rel in result["updated"]:
+        say(f"обновлено: expertise/{rel}")
+    for rel in result["skipped"]:
+        say(f"пропущено: expertise/{rel}")
+    if result["index_added"]:
+        say(f"индекс: добавлено строк {len(result['index_added'])}")
+    committed = snapshots.git_commit(f"init: экспертиза проекта {analysis['name']}")
+    say(f"Коммит: {'да' if committed else 'нет (git недоступен)'}")
+
+    problems = expertise.validate_all()
+    if problems:
+        say("")
+        say("ВНИМАНИЕ: проблемы в экспертизе:")
+        for problem in problems:
+            say(f"  {problem}")
+        return FAIL
     return OK
 
 
@@ -165,6 +252,10 @@ def cmd_new(args) -> int:
     say(task.anchor())
     say()
     print_action(task)
+    if not (SEMA_ROOT / "expertise" / "project.md").exists():
+        say("")
+        say("Совет: профиль проекта ещё не создан. Запусти анализ:")
+        say(f"  python .agents/sema/core/cli.py init \"{task.state.get('target')}\"")
     return OK
 
 
@@ -577,6 +668,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true")
     p.set_defaults(handler=cmd_install)
 
+    p = sub.add_parser("help", help="список команд")
+    p.set_defaults(handler=cmd_help)
+
+    p = sub.add_parser("init", help="анализ проекта и генерация экспертизы")
+    p.add_argument("path", nargs="?", default=None)
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(handler=cmd_init)
+
     p = sub.add_parser("new", help="создать задачу")
     p.add_argument("title")
     p.add_argument("--target", required=True)
@@ -710,6 +810,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     ensure_utf8()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0].lower() in ("help", "-h", "--help", "?", "/?"):
+        say(HELP_TEXT)
+        return OK
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

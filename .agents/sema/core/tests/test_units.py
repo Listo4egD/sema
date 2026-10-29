@@ -114,6 +114,10 @@ class ToolchainTest(unittest.TestCase):
     def test_detect_unknown(self) -> None:
         self.assertEqual(toolchain.detect_stack(self.tmp), "")
 
+    def test_detect_godot(self) -> None:
+        (self.tmp / "project.godot").write_text("[application]\n", encoding="utf-8")
+        self.assertEqual(toolchain.detect_stack(self.tmp), "godot")
+
     def test_hint_wins(self) -> None:
         self.assertEqual(toolchain.detect_stack(self.tmp, hint="rust"), "rust")
 

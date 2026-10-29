@@ -96,7 +96,7 @@ def load_config() -> dict:
 
 def read_text(path: Path, default: str = "") -> str:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return default
 
