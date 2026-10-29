@@ -7,6 +7,7 @@ from pathlib import Path
 from paths import (
     EXPERTISE_DIR,
     INDEX_PATH,
+    RUNS_DIR,
     load_config,
     read_text,
     today,
@@ -290,9 +291,6 @@ def slice_context(
         lines.append("… контекст обрезан по лимиту строк")
 
     body = "\n".join(lines).rstrip() + "\n"
-    out = Path("runs") / task_id / "context" / f"attempt-{attempt}.md"
-    from paths import RUNS_DIR  # локальный импорт: избегаем пересчёта корня
-
     target = RUNS_DIR / task_id / "context" / f"attempt-{attempt}.md"
     write_text(target, body)
     return target, body

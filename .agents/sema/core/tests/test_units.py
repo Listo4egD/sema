@@ -147,6 +147,20 @@ class NextActionTest(unittest.TestCase):
         action = next_action({"stage": "done", "flags": {}, "id": "t"})
         self.assertFalse(action["needs_user"])
 
+    def test_failed_status_needs_user(self) -> None:
+        action = next_action(
+            {"stage": "linter", "status": "failed", "flags": {}, "id": "t", "attempt": 3}
+        )
+        self.assertTrue(action["needs_user"])
+        self.assertIn("fork", action["command"])
+
+    def test_blocked_status_needs_user(self) -> None:
+        action = next_action(
+            {"stage": "linter", "status": "blocked", "flags": {}, "id": "t", "attempt": 1}
+        )
+        self.assertTrue(action["needs_user"])
+        self.assertIn("sandbox", action["command"])
+
 
 if __name__ == "__main__":
     unittest.main()

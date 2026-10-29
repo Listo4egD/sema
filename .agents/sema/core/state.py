@@ -339,8 +339,28 @@ def next_action(state: dict) -> dict:
     stage = state.get("stage", "intake")
     flags = state.get("flags", {})
     attempt = state.get("attempt", 0)
+    status = state.get("status", "active")
     cli = "python .agents/sema/core/cli.py"
     context = f"runs/{task_id}/context/attempt-{max(attempt, 1)}.md"
+
+    if status == "failed":
+        return {
+            "stage": stage,
+            "action": "Задача провалена: попытки исчерпаны. Заверши её или ответвь от рабочей попытки.",
+            "command": f"{cli} fork {task_id} --at {max(attempt - 1, 1)}",
+            "hint": f"или: {cli} finish {task_id} fail",
+            "needs_user": True,
+            "question": "Завершаем задачу или пробуем другой подход?",
+        }
+    if status == "blocked":
+        return {
+            "stage": stage,
+            "action": "Задача заблокирована ошибкой окружения. Нужно решение пользователя.",
+            "command": f"{cli} configure {task_id} --sandbox subprocess",
+            "hint": "после решения: advance, чтобы вернуть задачу в работу",
+            "needs_user": True,
+            "question": "Установить инструмент, сменить песочницу или отложить задачу?",
+        }
 
     if stage == "intake":
         return {

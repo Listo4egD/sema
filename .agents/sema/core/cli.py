@@ -12,7 +12,7 @@ import reports
 import snapshots
 import toolchain
 from install import install as install_project
-from paths import RUNS_DIR, SEMA_ROOT, ensure_utf8, load_config, read_text
+from paths import SEMA_ROOT, ensure_utf8, load_config, read_text
 from state import (
     STAGE_LABELS,
     STAGES,
@@ -551,7 +551,7 @@ def cmd_finish(args) -> int:
 
 def cmd_doctor(args) -> int:
     say(f"Корень SEMA: {SEMA_ROOT}")
-    say(f"Target проекта: {SEMA_ROOT.parent.parent}")
+    say(f"Корень проекта: {SEMA_ROOT.parent.parent}")
     cfg = load_config()
     say(f"Максимум попыток: {cfg.get('max_attempts')}")
     say(f"Git: {'есть' if snapshots.git_available() else 'НЕТ'}")

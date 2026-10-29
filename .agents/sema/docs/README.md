@@ -21,7 +21,7 @@ sema.cmd install D:\Projects\myapp
 На Linux/macOS:
 
 ```sh
-./sema install ~/projects/myapp
+sh sema install ~/projects/myapp
 ```
 
 Что произойдёт:

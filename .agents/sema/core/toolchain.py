@@ -58,6 +58,12 @@ def _has_module(name: str) -> bool:
         return False
 
 
+def _local_bin(target: Path, name: str) -> bool:
+    """Есть ли локально установленный бинарник проекта (node_modules/.bin)."""
+    base = target / "node_modules" / ".bin"
+    return any((base / candidate).exists() for candidate in (name, f"{name}.cmd", f"{name}.ps1"))
+
+
 def _php_files(target: Path, limit: int = 40) -> list[Path]:
     files: list[Path] = []
     for root, dirs, names in os.walk(target):
@@ -68,10 +74,6 @@ def _php_files(target: Path, limit: int = 40) -> list[Path]:
                 if len(files) >= limit:
                     return files
     return files
-
-
-def _changed_or_all(target: Path, pattern: str, limit: int = 40) -> list[Path]:
-    return [path for path in target.rglob(pattern) if not any(part in SKIP_DIRS for part in path.parts)][:limit]
 
 
 def linters(target: Path, stack: str) -> list[dict]:
@@ -89,10 +91,10 @@ def linters(target: Path, stack: str) -> list[dict]:
         commands.append({"name": "go vet ./...", "argv": go + ["vet", "./..."], "kind": "lint"})
     elif stack == "js":
         npx = exe("npx")
-        if npx and (target / "tsconfig.json").exists():
+        if npx and (target / "tsconfig.json").exists() and _local_bin(target, "tsc"):
             commands.append({"name": "tsc --noEmit", "argv": npx + ["--no-install", "tsc", "--noEmit"], "kind": "lint"})
         eslint_cfg = any((target / name).exists() for name in (".eslintrc", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs", "eslint.config.js", "eslint.config.mjs"))
-        if npx and eslint_cfg:
+        if npx and eslint_cfg and _local_bin(target, "eslint"):
             commands.append({"name": "eslint .", "argv": npx + ["--no-install", "eslint", "."], "kind": "lint"})
     elif stack == "python":
         commands.append({"name": "compileall", "argv": [sys.executable, "-m", "compileall", "-q", "."], "kind": "lint"})
