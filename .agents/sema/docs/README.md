@@ -12,11 +12,13 @@ SEMA — самообучающаяся мультиагентная систе�
 
 ## Установка
 
-Из каталога с системой:
+Из каталога с системой (PowerShell требует `.\` перед именем файла):
 
-```bat
-sema.cmd install D:\Projects\myapp
+```powershell
+.\sema.cmd install D:\Projects\myapp
 ```
+
+Если запускаешь из `cmd.exe`, префикс не нужен: `sema.cmd install D:\Projects\myapp`.
 
 На Linux/macOS:
 
@@ -58,6 +60,8 @@ sema.cmd list
 sema.cmd status
 sema.cmd next
 ```
+
+В PowerShell те же команды — с префиксом: `.\sema.cmd list`, `.\sema.cmd next`.
 
 Полный список команд:
 

@@ -9,8 +9,9 @@
 
 ## Быстрый старт
 
-```bat
-sema.cmd install D:\Projects\myapp
+```powershell
+cd D:\Projects\AgentsSystem\.agents\sema
+.\sema.cmd install D:\Projects\myapp
 ```
 
 Затем в OpenCode 2 или Claude Code:
