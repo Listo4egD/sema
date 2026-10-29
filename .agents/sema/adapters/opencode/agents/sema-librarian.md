@@ -5,6 +5,7 @@ permissions:
   - action: shell
     resource: "*"
     effect: allow
+{{SEMA_POLICY_RULES}}
 steps: 25
 ---
 

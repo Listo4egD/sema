@@ -9,6 +9,7 @@ import os
 import re
 from pathlib import Path
 
+import policy as policy_mod
 from paths import (
     EXPERTISE_DIR,
     INDEX_PATH,
@@ -340,6 +341,10 @@ def _tests(target: Path, stack: str, manifest: dict, files: list[Path]) -> dict:
     elif stack == "rust":
         framework = "cargo test"
         command = "cargo test"
+    elif stack == "godot":
+        if (target / "addons" / "gut").is_dir():
+            framework = "gut"
+            command = "godot --headless --path . -s addons/gut/gut_cmdln.gd"
 
     return {"dirs": dirs, "count": count, "framework": framework, "command": command}
 
@@ -399,12 +404,14 @@ def _loc(target: Path, files) -> int:
     return total
 
 
-def analyze(target: Path) -> dict:
+def analyze(target: Path, *, excluded: policy_mod.Policy | None = None) -> dict:
     target = target.resolve()
     if not target.exists():
         raise SemaError(f"Каталог не найден: {target}")
 
     all_files = list(_walk(target))
+    if excluded is not None:
+        all_files = [path for path in all_files if not excluded.is_denied(path)]
     languages: dict[str, int] = {}
     ext_counts: dict[str, int] = {}
     for path in all_files:

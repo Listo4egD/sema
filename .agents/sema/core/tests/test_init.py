@@ -139,6 +139,33 @@ class InitTest(SemaCLITestCase):
         self.assertIn("gl_compatibility", doc)
 
 
+    def test_apply_syncs_policy_and_exclusions(self) -> None:
+        self._php_project()
+        out = self.cli("init", self.target, "--apply", "--exclude", "proj/private/", expect=0)
+        self.assertIn("Исключения", out.stdout)
+
+        project_policy = json.loads(
+            (self.root / "policy" / "project.json").read_text(encoding="utf-8")
+        )
+        self.assertIn("proj/private", project_policy["custom"])
+
+        settings = json.loads(
+            (self.tmp / ".claude" / "settings.json").read_text(encoding="utf-8")
+        )
+        deny = settings["permissions"]["deny"]
+        self.assertTrue(any(rule.startswith("Read(") for rule in deny))
+        hooks = settings["hooks"]["PreToolUse"]
+        commands = [
+            hook.get("command", "")
+            for item in hooks
+            for hook in (item.get("hooks") or [])
+        ]
+        self.assertTrue(any("guard.py" in command for command in commands))
+        self.assertTrue(
+            (self.tmp / ".opencode" / "plugins" / "sema-policy" / "index.ts").exists()
+        )
+
+
 if __name__ == "__main__":
     import unittest
 

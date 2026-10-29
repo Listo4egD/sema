@@ -18,54 +18,13 @@ from paths import (
     write_json,
     write_text,
 )
-
-STAGES = [
-    "intake",
-    "plan",
-    "criteria",
-    "worker",
-    "linter",
-    "test_writer",
-    "test_runner",
-    "report",
-    "audit",
-    "knowledge",
-    "done",
-]
-
-STAGE_LABELS = {
-    "intake": "уточнение задачи",
-    "plan": "план",
-    "criteria": "критерии приёмки",
-    "worker": "работа воркера",
-    "linter": "линтер",
-    "test_writer": "написание тестов",
-    "test_runner": "запуск тестов",
-    "report": "отчёт",
-    "audit": "аудит",
-    "knowledge": "обновление знаний",
-    "done": "завершено",
-}
+import workflow_defs as wf
 
 STATUS_LABELS = {
     "active": "в работе",
     "blocked": "заблокирована",
     "failed": "провалена",
     "done": "завершена",
-}
-
-ALLOWED = {
-    "intake": {"plan"},
-    "plan": {"criteria", "worker"},
-    "criteria": {"worker"},
-    "worker": {"linter"},
-    "linter": {"test_writer", "report", "worker"},
-    "test_writer": {"test_runner", "worker"},
-    "test_runner": {"report", "worker"},
-    "report": {"audit", "knowledge", "done"},
-    "audit": {"knowledge", "worker", "done"},
-    "knowledge": {"done"},
-    "done": set(),
 }
 
 
@@ -93,11 +52,33 @@ class Task:
     def flags(self) -> dict:
         return self.state.setdefault("flags", {})
 
+    @property
+    def steps(self) -> list[dict]:
+        """Снимок воркфлоу задачи; старые задачи получают стандартный."""
+        workflow = self.state.get("workflow")
+        if isinstance(workflow, dict) and isinstance(workflow.get("steps"), list):
+            return [dict(step) for step in workflow["steps"] if isinstance(step, dict)]
+        return [dict(step) for step in wf.BUILTIN_STEPS]
+
+    @property
+    def step_labels(self) -> dict[str, str]:
+        return wf.labels(self.steps)
+
+    @property
+    def current_step(self) -> dict:
+        step = wf.step_by_id(self.steps, self.state.get("stage", "intake"))
+        return step or self.steps[0]
+
+    def step_title(self, step_id: str | None = None) -> str:
+        labels = self.step_labels
+        key = step_id or self.state.get("stage", "")
+        return labels.get(key, key)
+
     def anchor(self) -> str:
         s = self.state
         return (
             f"Задача: {self.id} — «{s.get('title', '')}»\n"
-            f"Стадия: {STAGE_LABELS.get(s.get('stage', ''), s.get('stage'))} · "
+            f"Стадия: {self.step_title()} · "
             f"попытка {s.get('attempt', 0)}/{s.get('max_attempts', 3)} · "
             f"обновлено {s.get('updated', '')}"
         )
@@ -131,17 +112,24 @@ class Task:
         self.save()
 
     # ------------------------------------------------------------ transitions
-    def advance(self, to: str | None = None, note: str | None = None) -> str:
+    def advance(
+        self, to: str | None = None, note: str | None = None, *, force: bool = False
+    ) -> str:
         cur = self.state["stage"]
-        target_stage = to or default_next(self.state)
-        if target_stage not in STAGES:
+        steps = self.steps
+        tests_on = bool(self.flags.get("tests"))
+        target_stage = to or wf.next_step(steps, cur, tests_on)
+        ids = {str(step["id"]) for step in steps}
+        if target_stage not in ids:
             raise SemaError(f"Неизвестная стадия: {target_stage}")
-        if target_stage != cur and target_stage not in ALLOWED.get(cur, set()):
+        allowed = wf.allowed_targets(steps, cur, tests_on)
+        if not force and target_stage != cur and target_stage not in allowed:
             raise SemaError(
-                f"Недопустимый переход: {STAGE_LABELS.get(cur, cur)} → "
-                f"{STAGE_LABELS.get(target_stage, target_stage)}"
+                f"Недопустимый переход: {self.step_title(cur)} → "
+                f"{self.step_title(target_stage)}"
             )
-        if target_stage == "worker" and cur != "worker":
+        target = wf.step_by_id(steps, target_stage) or {}
+        if target.get("kind") == "worker" and target.get("attempts") and cur != target_stage:
             max_attempts = int(self.state.get("max_attempts", 3))
             if int(self.state.get("attempt", 0)) >= max_attempts:
                 self.state["status"] = "failed"
@@ -153,7 +141,7 @@ class Task:
                 )
             self.state["attempt"] = int(self.state.get("attempt", 0)) + 1
         self.state["stage"] = target_stage
-        if target_stage == "done":
+        if target_stage == "done" or target.get("phase") == "done":
             self.state["status"] = "done"
         elif self.state.get("status") in (None, "blocked", "failed"):
             self.state["status"] = "active"
@@ -174,7 +162,7 @@ class Task:
             )
         attempt += 1
         self.state["attempt"] = attempt
-        self.state["stage"] = "worker"
+        self.state["stage"] = wf.first_worker(self.steps)
         self.state["status"] = "active"
         write_text(
             self.path("patches", f"attempt-{attempt}.md"),
@@ -225,7 +213,12 @@ class Task:
         body = path.read_text(encoding="utf-8")
         digest = sha256_text(body)
         self.state["acceptance_hash"] = f"sha256:{digest}"
-        self.advance("worker", note="критерии заморожены")
+        current = self.current_step
+        if current.get("kind") == "orchestrator" and current.get("phase") in wf.HEAD_PHASES:
+            # Критерии утверждены — входим сразу в первого воркера.
+            self.advance(wf.first_worker(self.steps), note="критерии заморожены", force=True)
+        else:
+            self.advance(note="критерии заморожены")
         return digest
 
     def finish(self, ok: bool) -> None:
@@ -243,7 +236,9 @@ class Task:
         s = self.state
         flags = s.get("flags", {})
         current = s.get("stage", "intake")
-        current_index = STAGES.index(current) if current in STAGES else 0
+        steps = self.steps
+        ids = [str(step["id"]) for step in steps]
+        current_index = ids.index(current) if current in ids else 0
         tests_on = bool(flags.get("tests"))
         lines: list[str] = []
 
@@ -254,6 +249,9 @@ class Task:
             f"- Домен / стек: {s.get('domain') or '—'} / {s.get('stack') or '—'}"
         )
         lines.append(f"- Цель: `{s.get('target')}`")
+        workflow = s.get("workflow") or {}
+        if workflow.get("title"):
+            lines.append(f"- Воркфлоу: {workflow.get('title')} (`{workflow.get('id')}`)")
         lines.append(
             "- Флаги: тесты: {tests} · дизайн: {design} · песочница: {sandbox}".format(
                 tests="да" if tests_on else ("нет" if flags.get("tests") is False else "не выяснено"),
@@ -263,7 +261,7 @@ class Task:
         )
         lines.append(
             f"- Статус: {STATUS_LABELS.get(s.get('status'), s.get('status'))} · "
-            f"стадия: {STAGE_LABELS.get(current, current)} · "
+            f"стадия: {self.step_title(current)} · "
             f"попытка {s.get('attempt', 0)}/{s.get('max_attempts', 3)}"
         )
         if s.get("agent"):
@@ -271,8 +269,9 @@ class Task:
         lines.append(f"- Обновлено: {s.get('updated', '')}")
         lines.append("")
         lines.append("## Чек-лист")
-        for index, stage in enumerate(STAGES):
-            if stage in ("test_writer", "test_runner") and not tests_on:
+        for index, step in enumerate(steps):
+            step_id = str(step["id"])
+            if step.get("when") == "tests" and not tests_on:
                 mark, suffix = "-", " (отключено)"
             elif index < current_index or current == "done":
                 mark, suffix = "x", ""
@@ -281,7 +280,7 @@ class Task:
                 suffix = ""
             else:
                 mark, suffix = " ", ""
-            lines.append(f"- [{mark}] {STAGE_LABELS[stage]}{suffix}")
+            lines.append(f"- [{mark}] {step.get('title', step_id)}{suffix}")
         lines.append("")
 
         notes = s.get("notes") or []
@@ -315,22 +314,19 @@ class Task:
 
 
 # ------------------------------------------------------------------ helpers
+def _steps(state: dict) -> list[dict]:
+    workflow = state.get("workflow")
+    if isinstance(workflow, dict) and isinstance(workflow.get("steps"), list):
+        steps = [dict(step) for step in workflow["steps"] if isinstance(step, dict)]
+        if steps:
+            return steps
+    return [dict(step) for step in wf.BUILTIN_STEPS]
+
+
 def default_next(state: dict) -> str:
-    cur = state.get("stage", "intake")
+    steps = _steps(state)
     tests_on = bool(state.get("flags", {}).get("tests"))
-    mapping = {
-        "intake": "plan",
-        "plan": "criteria",
-        "criteria": "worker",
-        "worker": "linter",
-        "linter": "test_writer" if tests_on else "report",
-        "test_writer": "test_runner",
-        "test_runner": "report",
-        "report": "audit",
-        "audit": "knowledge",
-        "knowledge": "done",
-    }
-    return mapping.get(cur, "done")
+    return wf.next_step(steps, state.get("stage", "intake"), tests_on)
 
 
 def next_action(state: dict) -> dict:
@@ -342,6 +338,11 @@ def next_action(state: dict) -> dict:
     status = state.get("status", "active")
     cli = "python .agents/sema/core/cli.py"
     context = f"runs/{task_id}/context/attempt-{max(attempt, 1)}.md"
+    steps = _steps(state)
+    step = wf.step_by_id(steps, stage) or steps[0]
+    kind = step.get("kind")
+    phase = step.get("phase")
+    title = step.get("title") or stage
 
     if status == "failed":
         return {
@@ -362,7 +363,26 @@ def next_action(state: dict) -> dict:
             "question": "Установить инструмент, сменить песочницу или отложить задачу?",
         }
 
-    if stage == "intake":
+    execution = state.get("execution")
+    if (
+        kind == "worker"
+        and step.get("attempts")
+        and isinstance(execution, dict)
+        and not execution.get("decided")
+    ):
+        return {
+            "stage": stage,
+            "action": (
+                "Оцени, можно ли выполнить задачу параллельно несколькими агентами. "
+                "Если нет — зафиксируй последовательный режим."
+            ),
+            "command": f"{cli} parallel start {task_id} --mode sequential|parallel",
+            "hint": f"план разбиения: {cli} parallel plan {task_id} --file -",
+            "needs_user": True,
+            "question": "Запускаем последовательно (по умолчанию) или параллельно?",
+        }
+
+    if phase == "intake":
         return {
             "stage": stage,
             "action": "Уточни у пользователя тесты и способ проверки дизайна.",
@@ -370,7 +390,7 @@ def next_action(state: dict) -> dict:
             "needs_user": True,
             "question": "Нужны тесты? Как проверяем визуальную часть (если применимо)?",
         }
-    if stage == "plan":
+    if phase == "plan":
         if flags.get("tests") is None:
             return {
                 "stage": stage,
@@ -383,10 +403,10 @@ def next_action(state: dict) -> dict:
             "stage": stage,
             "action": "Составь короткий план и запиши его, затем перейди к критериям.",
             "command": f"{cli} plan note {task_id} --file -",
-            "hint": f"после записи: {cli} advance {task_id} --to criteria",
+            "hint": f"после записи: {cli} advance {task_id} --to {wf.next_step(steps, stage, bool(flags.get('tests')))}",
             "needs_user": False,
         }
-    if stage == "criteria":
+    if phase == "criteria":
         return {
             "stage": stage,
             "action": "Сформулируй критерии приёмки, покажи пользователю; после согласия заморозь.",
@@ -395,39 +415,64 @@ def next_action(state: dict) -> dict:
             "needs_user": True,
             "question": "Утверждаешь критерии приёмки?",
         }
-    if stage == "worker":
+    if kind == "check":
+        check = step.get("check") or "lint"
+        return {
+            "stage": stage,
+            "action": f"Запусти {'линтер' if check == 'lint' else 'тесты'}.",
+            "command": f"{cli} {check} {task_id}",
+            "needs_user": False,
+        }
+    if kind == "worker":
         patch = f"runs/{task_id}/patches/attempt-{attempt}.md"
+        if stage == "test_writer" or step.get("writes") == "tests":
+            return {
+                "stage": stage,
+                "action": "Запусти субагента-тестера: тесты строго по acceptance.md.",
+                "command": None,
+                "hint": f"после отчёта: {cli} advance {task_id}",
+                "needs_user": False,
+            }
+        agent = step.get("agent") or "sema-worker"
         return {
             "stage": stage,
             "action": (
-                f"Запусти субагента-воркера. Передай: путь к контексту `{context}`, "
+                f"Запусти субагента `{agent}`. Передай: путь к контексту `{context}`, "
                 f"задачу и (если есть) патч `{patch}`."
             ),
             "command": None,
+            "hint": f"после отчёта: {cli} advance {task_id}",
             "needs_user": False,
         }
-    if stage == "linter":
+    if kind == "review":
+        if phase == "audit":
+            return {
+                "stage": stage,
+                "action": "Запусти субагента-аудитора: сверка с acceptance.md и запись вердикта.",
+                "command": f"{cli} report add {task_id} --section audit --file -",
+                "needs_user": False,
+            }
+        agent = step.get("agent") or f"sema-{stage}"
         return {
             "stage": stage,
-            "action": "Запусти линтер.",
-            "command": f"{cli} lint {task_id}",
-            "needs_user": False,
-        }
-    if stage == "test_writer":
-        return {
-            "stage": stage,
-            "action": "Запусти субагента-тестера: тесты строго по acceptance.md.",
+            "action": f"Запусти субагента `{agent}`: {title}. Только чтение, без правок.",
             "command": None,
+            "hint": f"после отчёта: {cli} advance {task_id}",
             "needs_user": False,
         }
-    if stage == "test_runner":
+    if kind == "custom":
+        agent = step.get("agent") or f"sema-{stage}"
         return {
             "stage": stage,
-            "action": "Запусти тесты.",
-            "command": f"{cli} test {task_id}",
+            "action": (
+                f"Выполни шаг «{title}» субагентом `{agent}`. "
+                "Если шаг требует записи — делай её последовательно и только в границах задачи."
+            ),
+            "command": None,
+            "hint": f"после отчёта: {cli} advance {task_id}",
             "needs_user": False,
         }
-    if stage == "report":
+    if phase == "report":
         return {
             "stage": stage,
             "action": "Покажи пользователю сводку и получи решение: принять или дорабатывать.",
@@ -435,24 +480,24 @@ def next_action(state: dict) -> dict:
             "needs_user": True,
             "question": "Принимаем результат или дорабатываем?",
         }
-    if stage == "audit":
-        return {
-            "stage": stage,
-            "action": "Запусти субагента-аудитора: сверка с acceptance.md и запись вердикта.",
-            "command": f"{cli} report add {task_id} --section audit --file -",
-            "needs_user": False,
-        }
-    if stage == "knowledge":
+    if phase == "knowledge":
         return {
             "stage": stage,
             "action": "Запусти субагента-библиотекаря: уроки из истории попыток → обновление экспертизы.",
             "command": f"{cli} knowledge merge {task_id} --file -",
             "needs_user": False,
         }
+    if phase == "done" or stage == "done":
+        return {
+            "stage": stage,
+            "action": "Задача завершена. Можно начинать следующую.",
+            "command": f"{cli} list",
+            "needs_user": False,
+        }
     return {
         "stage": stage,
-        "action": "Задача завершена. Можно начинать следующую.",
-        "command": f"{cli} list",
+        "action": f"Выполни шаг «{title}» и запиши результат.",
+        "command": f"{cli} advance {task_id}",
         "needs_user": False,
     }
 
@@ -467,6 +512,7 @@ def new_task(
     design: str = "none",
     sandbox: str | None = None,
     task_id: str | None = None,
+    workflow: dict | None = None,
 ) -> Task:
     cfg = load_config()
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -480,6 +526,9 @@ def new_task(
     task_dir = RUNS_DIR / candidate
     task_dir.mkdir(parents=True, exist_ok=False)
     target_path = str(Path(target).expanduser().resolve()) if target else ""
+    spec = dict(workflow or wf.BUILTIN_SPEC)
+    steps = [dict(step) for step in (spec.get("steps") or wf.BUILTIN_STEPS)]
+    first_stage = str(steps[0]["id"]) if steps else "intake"
 
     write_json(
         task_dir / "task.json",
@@ -492,6 +541,7 @@ def new_task(
             "target": target_path,
             "tests": tests,
             "design": design,
+            "workflow": {"id": spec.get("id"), "title": spec.get("title")},
         },
     )
     write_json(
@@ -509,7 +559,9 @@ def new_task(
                 "design": design,
                 "sandbox": sandbox or cfg.get("sandbox", {}).get("mode", "auto"),
             },
-            "stage": "intake",
+            "workflow": spec,
+            "execution": {"mode": "sequential", "decided": False, "plan": None},
+            "stage": first_stage,
             "status": "active",
             "attempt": 0,
             "max_attempts": int(cfg.get("max_attempts", 3)),
@@ -520,7 +572,7 @@ def new_task(
         },
     )
     task = Task(candidate)
-    task.log("intake", "created", title)
+    task.log(first_stage, "created", title)
     task.save()
     return task
 
@@ -531,14 +583,22 @@ def list_tasks() -> list[dict]:
     rows: list[dict] = []
     for state_file in sorted(RUNS_DIR.glob("*/state.json")):
         state = read_json(state_file, {}) or {}
+        workflow = state.get("workflow") or {}
+        steps = workflow.get("steps") if isinstance(workflow, dict) else None
+        if not isinstance(steps, list) or not steps:
+            steps = wf.BUILTIN_STEPS
+        labels = wf.labels(steps)
+        stage = state.get("stage", "")
         rows.append(
             {
                 "id": state.get("id") or state_file.parent.name,
                 "title": state.get("title", ""),
-                "stage": state.get("stage", ""),
+                "stage": stage,
+                "stage_label": labels.get(stage, stage),
                 "status": state.get("status", ""),
                 "attempt": state.get("attempt", 0),
                 "updated": state.get("updated", ""),
+                "workflow": workflow.get("title") if isinstance(workflow, dict) else "",
             }
         )
     rows.sort(key=lambda row: row.get("updated") or "", reverse=True)

@@ -1,0 +1,78 @@
+"""Воркфлоу: создание из описания, смена, снимок в задаче."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from helpers import SemaCLITestCase  # noqa: E402
+
+
+class WorkflowTest(SemaCLITestCase):
+    def create(self, name: str = "Быстрый", text: str = "анализ -> правка кода -> линтер -> тесты -> ревью") -> None:
+        self.cli("workflow", "set", "--name", name, "--id", "fast", "--text", text)
+
+    def test_builtin_workflow_is_available(self) -> None:
+        out = self.cli("workflow", "list", expect=0)
+        self.assertIn("default", out.stdout)
+        self.assertIn("активный", out.stdout)
+
+    def test_create_from_text_wraps_head_and_tail(self) -> None:
+        self.create()
+        spec = json.loads((self.root / "workflows" / "fast.json").read_text(encoding="utf-8"))
+        ids = [step["id"] for step in spec["steps"]]
+        self.assertEqual(ids[0], "intake")
+        self.assertEqual(ids[-1], "done")
+        self.assertIn("report", ids)
+        self.assertIn("audit", ids)
+        kinds = {step["kind"] for step in spec["steps"]}
+        self.assertTrue({"orchestrator", "worker", "check", "review"} <= kinds)
+
+    def test_create_generates_agents_for_custom_steps(self) -> None:
+        self.create()
+        text = (self.tmp / ".opencode" / "agents" / "sema-analiz.md").read_text(encoding="utf-8")
+        self.assertIn("только чтение", text)
+        self.assertTrue((self.tmp / ".claude" / "agents" / "sema-analiz.md").exists())
+
+    def test_use_and_new_with_workflow(self) -> None:
+        self.create()
+        self.cli("workflow", "use", "Быстрый", expect=0)
+        self.cli("new", "Задача по быстрому", "--target", self.target, "--stack", "python")
+        task_id = self.only_task()
+        state = json.loads(
+            (self.root / "runs" / task_id / "state.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["workflow"]["id"], "fast")
+        self.assertEqual(state["stage"], "intake")
+
+    def test_switch_only_before_worker(self) -> None:
+        self.create()
+        self.cli("new", "Смена воркфлоу", "--target", self.target, "--stack", "python")
+        task_id = self.only_task()
+        self.cli("configure", task_id, "--tests", "no", "--design", "none")
+        self.cli("criteria", "set", task_id, "--text", "готово")
+        self.cli("criteria", "freeze", task_id)
+
+        denied = self.cli("workflow", "apply", task_id, "Быстрый", expect=None)
+        self.assertEqual(denied.returncode, 5)
+        self.assertIn("до первого рабочего шага", denied.stderr)
+
+        forced = self.cli("workflow", "apply", task_id, "Быстрый", "--force", expect=0)
+        self.assertIn("Быстрый", forced.stdout)
+        state = json.loads(
+            (self.root / "runs" / task_id / "state.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["workflow"]["id"], "fast")
+
+    def test_invalid_workflow_rejected(self) -> None:
+        result = self.cli("workflow", "set", "--name", "Пусто", "--text", "план", expect=None)
+        self.assertEqual(result.returncode, 5)
+        self.assertIn("нет ни одного шага", result.stderr)
+
+
+if __name__ == "__main__":
+    import unittest
+
+    unittest.main()

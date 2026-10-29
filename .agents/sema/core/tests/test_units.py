@@ -19,10 +19,37 @@ from state import next_action  # noqa: E402
 class ExpertiseTest(unittest.TestCase):
     def test_index_parsed(self) -> None:
         rows = expertise.load_index()
-        self.assertGreaterEqual(len(rows), 7)
-        self.assertTrue(any(row["id"] == "prog-php" for row in rows))
+        self.assertGreaterEqual(len(rows), 3)
+        self.assertTrue(any(row["domain"] == "programming" for row in rows))
+        self.assertTrue(any(row["domain"] == "testing" for row in rows))
+        self.assertFalse(any(row["stack"] in ("php", "go", "js", "python") for row in rows))
+
+    def _with_index(self, rows: list[tuple[str, str, str]]) -> None:
+        """Подменяет индекс на время теста: стековые файлы создаются по требованию."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        index = Path(self.tmp.name) / "index.md"
+        lines = [
+            "# Библиотека экспертизы",
+            "",
+            "| id | домен | стек | теги | файл | о чём |",
+            "|----|-------|------|------|------|-------|",
+        ]
+        for row_id, stack, rel in rows:
+            lines.append(f"| {row_id} | programming | {stack} | {stack} | {rel} | правила |")
+        index.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self._old_index = expertise.INDEX_PATH
+        expertise.INDEX_PATH = index
+        self.addCleanup(setattr, expertise, "INDEX_PATH", self._old_index)
 
     def test_match_prefers_stack(self) -> None:
+        self._with_index(
+            [
+                ("prog-general", "—", "programming/general.md"),
+                ("prog-php", "php", "programming/php.md"),
+                ("prog-python", "python", "programming/python.md"),
+            ]
+        )
         rows = expertise.match(
             "Добавь REST API для заказов на PHP", domain="programming", stack="php"
         )
@@ -30,6 +57,14 @@ class ExpertiseTest(unittest.TestCase):
         self.assertEqual(rows[0]["file"], "programming/php.md")
 
     def test_match_excludes_foreign_stack(self) -> None:
+        self._with_index(
+            [
+                ("prog-general", "—", "programming/general.md"),
+                ("prog-php", "php", "programming/php.md"),
+                ("prog-go", "go", "programming/go.md"),
+                ("prog-python", "python", "programming/python.md"),
+            ]
+        )
         rows = expertise.match("Проверка деления на ноль", domain="programming", stack="python")
         files = [row["file"] for row in rows]
         self.assertIn("programming/python.md", files)

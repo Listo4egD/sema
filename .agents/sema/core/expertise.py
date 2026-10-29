@@ -10,6 +10,7 @@ from paths import (
     RUNS_DIR,
     load_config,
     read_text,
+    slug,
     today,
     write_text,
 )
@@ -62,6 +63,39 @@ def load_index() -> list[dict]:
             }
         )
     return rows
+
+
+def ensure_index_row(rel_path: str) -> str:
+    """Добавляет строку в индекс, если файл экспертизы создан по требованию."""
+    rel_path = rel_path.replace("\\", "/").strip("/")
+    if not rel_path or not (EXPERTISE_DIR / rel_path).exists():
+        return ""
+    if any(row["file"] == rel_path for row in load_index()):
+        return ""
+
+    domain = rel_path.split("/", 1)[0] if "/" in rel_path else "general"
+    stem = Path(rel_path).stem
+    stack = "—" if stem in ("general", domain) else stem
+    tags = "общие" if stack == "—" else stack
+    base_id = f"{domain[:4]}-{slug(stack if stack != '—' else domain, 20)}"
+    existing = {row["id"] for row in load_index()}
+    row_id = base_id
+    counter = 2
+    while row_id in existing:
+        row_id = f"{base_id}-{counter}"
+        counter += 1
+    line = (
+        f"| {row_id} | {domain} | {stack} | {tags} | {rel_path} | "
+        f"правила: {Path(rel_path).stem} |"
+    )
+    lines = read_text(INDEX_PATH).rstrip("\n").splitlines()
+    table = [index for index, item in enumerate(lines) if item.strip().startswith("|")]
+    if table:
+        lines.insert(table[-1] + 1, line)
+    else:
+        lines.extend(["", "| id | домен | стек | теги | файл | о чём |", "|---|---|---|---|---|---|", line])
+    write_text(INDEX_PATH, "\n".join(lines) + "\n")
+    return row_id
 
 
 def normalize_stack(value: str) -> str:
@@ -311,6 +345,7 @@ def merge_file(
     cfg = load_config()
     path = EXPERTISE_DIR / rel_path
     original = read_text(path)
+    created = not path.exists() or not original.strip()
     patch = parse_rules(patch_text)
     if not patch["practices"] and not patch["anti"]:
         raise SemaError(
@@ -353,6 +388,8 @@ def merge_file(
 
     if not dry_run:
         write_text(path, text)
+        if created:
+            ensure_index_row(rel_path)
 
     return {
         "path": str(path),

@@ -8,6 +8,7 @@ permissions:
   - action: shell
     resource: "*"
     effect: deny
+{{SEMA_POLICY_RULES}}
 steps: 20
 ---
 

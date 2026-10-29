@@ -8,15 +8,16 @@ from pathlib import Path
 
 import analyze as analyze_mod
 import expertise
+import parallel as parallel_mod
+import policy as policy_mod
 import registry as registry_mod
 import reports
 import snapshots
 import toolchain
+import workflow as workflow_mod
 from install import install as install_project
-from paths import SEMA_ROOT, ensure_utf8, load_config, project_root, read_text
+from paths import SEMA_ROOT, ensure_utf8, load_config, project_root, read_text, write_text
 from state import (
-    STAGE_LABELS,
-    STAGES,
     SemaError,
     Task,
     list_tasks,
@@ -64,7 +65,7 @@ def print_ambiguous(hint: str) -> None:
     for row in rows:
         say(
             f"  {row['id']}  ·  {row['title'][:58]}  ·  "
-            f"{STAGE_LABELS.get(row['stage'], row['stage'])}  ·  попытка {row['attempt']}"
+            f"{row['stage_label']}  ·  попытка {row['attempt']}"
         )
     say("")
     say(f"Например: {hint} <id>")
@@ -134,23 +135,39 @@ HELP_TEXT = """SEMA — самообучающаяся мультиагентн�
 Использование: sema <команда> [аргументы]
 
 Задачи
-  new "<задача>" --target <путь>    создать задачу (--stack, --domain, --tests, --design)
+  new "<задача>" --target <путь>    создать задачу (--workflow, --stack, --tests, --design)
   list                              все задачи проекта
   status [ид]                       статус задачи или таблица всех задач
   next | continue [ид]              что делать дальше (действие + команда)
   configure [ид]                    уточнить флаги: тесты, дизайн, стек, песочница
   plan note|show [ид]               план задачи
   criteria set|show|freeze [ид]     критерии приёмки и их заморозка
-  advance [ид] [--to СТАДИЯ]        перейти на следующую стадию
+  advance [ид] [--to ШАГ]           перейти на следующий шаг
   slice [ид]                        собрать контекст экспертизы для воркера
   lint | test [ид]                  запустить линтеры / тесты
   retry [ид] --file -               новая попытка с патчем ошибок
   report show|add [ид]              отчёты, находки, аудит
   finish [ид] ok|fail               завершить задачу
 
+Воркфлоу и режим
+  workflow list|show|validate       список, показ и проверка воркфлоу
+  workflow set --name "<имя>"       создать воркфлоу из описания (--file -)
+  workflow use <имя>                сделать воркфлоу активным
+  workflow apply <ид> <воркфлоу>    сменить воркфлоу задачи (--force)
+  parallel plan <ид> --file -       план параллелизации
+  parallel start <ид> --mode ...    sequential (по умолчанию) или parallel
+  parallel status|ready <ид>        состояние и готовые к запуску шаги
+
+Политика исключений
+  policy show [--task <ид>]         эффективные исключения
+  policy add|remove <путь> [...]    добавить/убрать свои исключения
+  policy check <путь> [...]         проверить путь или команду
+  policy sync                       переписать правила и хуки хостов
+
 Проект
   install <путь>                    установить систему в проект
-  init [путь] [--apply]             анализ проекта и генерация экспертизы
+  init [путь] [--apply] [--exclude <путь>]
+                                    анализ проекта, экспертиза, политика, хуки
   doctor                            самодиагностика
 
 Знания и агенты
@@ -164,7 +181,9 @@ HELP_TEXT = """SEMA — самообучающаяся мультиагентн�
 
 Примеры
   .\\sema.cmd init D:\\Projects\\myapp
-  .\\sema.cmd new "Добавь API заказов" --target D:\\Projects\\myapp --stack php
+  .\\sema.cmd new "Добавь API заказов" --target D:\\Projects\\myapp --workflow default --stack php
+  .\\sema.cmd workflow set --name "Строгий" --text "анализ -> код -> линтер -> тесты -> ревью"
+  .\\sema.cmd policy add private/
   .\\sema.cmd next
 """
 
@@ -183,6 +202,16 @@ def cmd_install(args) -> int:
     for item in info["adapters"]:
         say(f"  {item}")
     say("")
+    sync = info.get("policy_sync") or {}
+    if sync:
+        say("Политика исключений:")
+        if sync.get("claude"):
+            say(f"  Claude Code: {sync['claude']}")
+        for item in sync.get("opencode") or []:
+            say(f"  OpenCode: {item}")
+        if sync.get("backup"):
+            say(f"  Резервная копия: {sync['backup']}")
+        say("")
     if info["ignored"]:
         say("Проект уже игнорирует .agents/sema — ок.")
     else:
@@ -199,18 +228,46 @@ def cmd_install(args) -> int:
 
 def cmd_init(args) -> int:
     target = Path(args.path).expanduser().resolve() if args.path else project_root()
-    analysis = analyze_mod.analyze(target)
+    extra = [
+        item.strip()
+        for chunk in (args.exclude or [])
+        for item in chunk.split(",")
+        if item.strip()
+    ]
+    normalized: list[str] = []
+    for item in extra:
+        try:
+            normalized.append(policy_mod.normalize_pattern(item, root=project_root()))
+        except SemaError as exc:
+            raise SemaError(f"Исключение отклонено: {item} — {exc}") from exc
+
+    pol = policy_mod.Policy.for_root(target)
+    if normalized:
+        pol.deny = list(dict.fromkeys(pol.deny + normalized))
+    analysis = analyze_mod.analyze(target, excluded=pol)
     items = analyze_mod.proposals(analysis)
 
     say(analyze_mod.render_analysis(analysis))
     say("")
     say(analyze_mod.render_proposals(analysis, items))
+    say("")
+    say(f"Исключения: {pol.summary()}")
+    if extra:
+        say("Дополнительно исключить: " + ", ".join(extra))
+    else:
+        say(
+            "Свои исключения не заданы. Добавить: init --exclude <путь> "
+            "(или policy add <путь>)"
+        )
 
     if not args.apply:
         say("")
         say("Ничего не изменено. Применить:")
         say(f"  python .agents/sema/core/cli.py init \"{target}\" --apply")
         return OK
+
+    if normalized:
+        pol.add(normalized, level="project")
 
     result = analyze_mod.apply(analysis, items, force=args.force)
     say("")
@@ -222,6 +279,16 @@ def cmd_init(args) -> int:
         say(f"пропущено: expertise/{rel}")
     if result["index_added"]:
         say(f"индекс: добавлено строк {len(result['index_added'])}")
+    if normalized:
+        say("политика: добавлено " + ", ".join(normalized))
+
+    hosts = policy_mod.sync_hosts(project_root(), policy=policy_mod.Policy.for_root(project_root()))
+    say(f"Claude Code: {hosts['claude']}")
+    for item in hosts["opencode"]:
+        say(f"OpenCode: {item}")
+    if hosts["backup"]:
+        say(f"Резервная копия конфигов: {hosts['backup']}")
+
     committed = snapshots.git_commit(f"init: экспертиза проекта {analysis['name']}")
     say(f"Коммит: {'да' if committed else 'нет (git недоступен)'}")
 
@@ -239,6 +306,12 @@ def cmd_new(args) -> int:
     tests = parse_yes_no(args.tests)
     if not args.target:
         raise SemaError("Укажи целевой проект: --target <путь>")
+    spec = (
+        workflow_mod.resolve(args.workflow)
+        if getattr(args, "workflow", None)
+        else workflow_mod.active()
+    )
+    created = workflow_mod.ensure_agents(spec, project=project_root())
     task = new_task(
         args.title,
         domain=args.domain,
@@ -248,8 +321,12 @@ def cmd_new(args) -> int:
         design=args.design,
         sandbox=args.sandbox,
         task_id=args.task_id,
+        workflow=spec,
     )
     say(task.anchor())
+    say(f"Воркфлоу: {spec.get('title')} ({spec.get('id')})")
+    for item in created:
+        say(f"Добавлены файлы шага: {item}")
     say()
     print_action(task)
     if not (SEMA_ROOT / "expertise" / "project.md").exists():
@@ -266,14 +343,14 @@ def cmd_list(args) -> int:
         return OK
     id_width = max(34, max(len(row["id"]) for row in rows) + 2)
     stage_width = max(
-        22, max(len(STAGE_LABELS.get(row["stage"], row["stage"])) for row in rows) + 2
+        22, max(len(row["stage_label"]) for row in rows) + 2
     )
     say(f"{'ИД':<{id_width}} {'СТАДИЯ':<{stage_width}} {'ПОПЫТКА':<9} {'СТАТУС':<12} НАЗВАНИЕ")
     for index, row in enumerate(rows):
         marker = " ← последняя" if index == 0 else ""
         say(
             f"{row['id']:<{id_width}} "
-            f"{STAGE_LABELS.get(row['stage'], row['stage']):<{stage_width}} "
+            f"{row['stage_label']:<{stage_width}} "
             f"{str(row['attempt']):<9} {row['status']:<12} {row['title'][:50]}{marker}"
         )
     return OK
@@ -287,6 +364,14 @@ def cmd_status(args) -> int:
     say(f"Домен / стек: {task.state.get('domain') or '—'} / {task.state.get('stack') or '—'}")
     say(f"Критерии: {task.state.get('acceptance_hash') or 'не зафиксированы'}")
     say(f"Профиль агента: {task.state.get('agent') or '—'}")
+    workflow = task.state.get("workflow") or {}
+    if isinstance(workflow, dict) and workflow.get("id"):
+        say(f"Воркфлоу: {workflow.get('title')} ({workflow.get('id')})")
+    execution = task.state.get("execution") or {}
+    if isinstance(execution, dict):
+        mode = execution.get("mode", "sequential")
+        decided = "решение принято" if execution.get("decided") else "решение не принято"
+        say(f"Режим: {mode} · {decided}")
     say("")
     print_action(task)
     say("")
@@ -315,9 +400,9 @@ def cmd_configure(args) -> int:
         domain=args.domain,
         sandbox=args.sandbox,
     )
-    if task.state["stage"] == "intake" and task.flags.get("tests") is not None:
-        task.advance("plan", note="задача настроена")
-    say(f"Стадия: {STAGE_LABELS.get(task.state['stage'], task.state['stage'])}")
+    if task.current_step.get("phase") == "intake" and task.flags.get("tests") is not None:
+        task.advance(note="задача настроена")
+    say(f"Стадия: {task.step_title()}")
     say("")
     print_action(task)
     return OK
@@ -327,7 +412,7 @@ def cmd_advance(args) -> int:
     task = pick_task(args)
     target = args.to
     stage = task.advance(target, note=args.note or "")
-    say(f"Стадия: {STAGE_LABELS.get(stage, stage)}")
+    say(f"Стадия: {task.step_title(stage)}")
     say("")
     print_action(task)
     return OK
@@ -388,12 +473,13 @@ def cmd_slice(args) -> int:
     return OK
 
 
-def _prepare_checks(args, stage: str, label: str):
+def _prepare_checks(args, check: str, label: str):
     task = pick_task(args)
-    if task.state["stage"] != stage:
+    step = task.current_step
+    if step.get("kind") != "check" or (step.get("check") or "lint") != check:
         raise SemaError(
-            f"Сейчас стадия «{STAGE_LABELS.get(task.state['stage'])}», а {label} "
-            f"запускается только на стадии «{STAGE_LABELS[stage]}»."
+            f"Сейчас шаг «{task.step_title()}», а {label} "
+            f"запускается только на шаге проверки «{check}»."
         )
     target = task.target
     if not target.exists():
@@ -415,7 +501,7 @@ def _sandbox(task: Task, stack: str) -> tuple[str, str]:
 
 
 def cmd_lint(args) -> int:
-    task, target, stack = _prepare_checks(args, "linter", "линтер")
+    task, target, stack = _prepare_checks(args, "lint", "линтер")
     attempt = max(int(task.state.get("attempt", 1)), 1)
     commands = toolchain.linters(target, stack)
     say(f"Стек: {stack or 'не определён'} · команд: {len(commands)}")
@@ -452,7 +538,7 @@ def cmd_lint(args) -> int:
 
 
 def cmd_test(args) -> int:
-    task, target, stack = _prepare_checks(args, "test_runner", "тесты")
+    task, target, stack = _prepare_checks(args, "test", "тесты")
     attempt = max(int(task.state.get("attempt", 1)), 1)
     commands = toolchain.test_commands(target, stack)
     say(f"Стек: {stack or 'не определён'} · команд: {len(commands)}")
@@ -527,6 +613,188 @@ def cmd_fork(args) -> int:
     say(f"Создан форк: {new_id}")
     say("")
     say(forked.anchor())
+    return OK
+
+
+def cmd_workflow(args) -> int:
+    action = args.action
+    if action == "list":
+        current = workflow_mod.active()
+        for spec in workflow_mod.load_all():
+            mark = " ← активный" if spec.get("id") == current.get("id") else ""
+            steps = len(spec.get("steps") or [])
+            say(f"{spec.get('id'):<24} {spec.get('title')} · шагов {steps}{mark}")
+        return OK
+    if action == "show":
+        spec = workflow_mod.resolve(args.name) if args.name else workflow_mod.active()
+        say(workflow_mod.render(spec))
+        return OK
+    if action == "validate":
+        specs = (
+            [workflow_mod.resolve(args.name)] if args.name else workflow_mod.load_all()
+        )
+        failed = 0
+        for spec in specs:
+            errors = workflow_mod.validate(spec)
+            if errors:
+                failed += 1
+                say(f"{spec.get('id')}: ошибки — " + "; ".join(errors))
+            else:
+                say(f"{spec.get('id')}: ок")
+        return FAIL if failed else OK
+    if action == "set":
+        body = read_input(args)
+        name = args.wf_name or args.name or "Свой воркфлоу"
+        spec = workflow_mod.from_text(
+            body,
+            name=name,
+            workflow_id=args.workflow_id or "",
+        )
+        path = workflow_mod.save(spec, force=args.force)
+        created = workflow_mod.ensure_agents(spec, project=project_root())
+        say(f"Воркфлоу сохранён: {path}")
+        for item in created:
+            say(f"Добавлен агент шага: {item}")
+        say("")
+        say(workflow_mod.render(spec))
+        return OK
+    if action == "use":
+        if not args.name:
+            raise SemaError("Укажи название или ИД воркфлоу: workflow use <название>")
+        spec = workflow_mod.set_active(args.name)
+        say(f"Активный воркфлоу: {spec.get('title')} ({spec.get('id')})")
+        return OK
+    if action in ("apply", "switch"):
+        if not args.name:
+            raise SemaError("Укажи ИД задачи: workflow apply <ид-задачи> <воркфлоу>")
+        if not args.workflow:
+            raise SemaError("Укажи воркфлоу: workflow apply <ид-задачи> <воркфлоу>")
+        setattr(args, "id", args.name)
+        setattr(args, "cmd_hint", "workflow apply")
+        task = pick_task(args)
+        spec = workflow_mod.switch_task(task, args.workflow, force=args.force)
+        created = workflow_mod.ensure_agents(spec, project=project_root())
+        say(f"Воркфлоу задачи: {spec.get('title')} ({spec.get('id')})")
+        for item in created:
+            say(f"Добавлен агент шага: {item}")
+        say("")
+        print_action(task)
+        return OK
+    if action == "reset":
+        target = args.name or ""
+        if not target:
+            raise SemaError("Укажи ИД воркфлоу для удаления: workflow reset <ид>")
+        path = workflow_mod.WORKFLOWS_DIR / f"{target}.json"
+        if not path.exists():
+            raise SemaError(f"Воркфлоу не найден: {target}")
+        path.unlink()
+        say(f"Удалён воркфлоу: {target}")
+        return OK
+    raise SemaError(f"Неизвестное действие workflow: {action}")
+
+
+def _policy_task(args):
+    task_id = getattr(args, "task", None)
+    if not task_id:
+        return None
+    setattr(args, "id", task_id)
+    setattr(args, "cmd_hint", "policy")
+    return pick_task(args)
+
+
+def cmd_policy(args) -> int:
+    action = args.action
+    if action == "show":
+        task = _policy_task(args)
+        pol = (
+            policy_mod.Policy.for_root(project_root(), task_id=task.id)
+            if task
+            else policy_mod.Policy.for_root(project_root())
+        )
+        say(f"Корень: {pol.root}")
+        say(f"Исключения: {pol.summary()}")
+        if args.verbose:
+            say("")
+            for pattern in pol.deny:
+                say(f"  deny: {pattern}")
+            for pattern in pol.allow:
+                say(f"  allow: {pattern}")
+        return OK
+    if action in ("add", "remove"):
+        if not args.paths:
+            raise SemaError("Укажи пути: policy add <путь> [...]")
+        task = _policy_task(args)
+        level = args.level or ("task" if task else "project")
+        pol = policy_mod.Policy.for_root(project_root())
+        if action == "add":
+            changed = pol.add(args.paths, level=level, task_id=task.id if task else None)
+            say("Добавлено: " + ", ".join(changed))
+        else:
+            changed = pol.remove(args.paths, level=level, task_id=task.id if task else None)
+            say("Удалено: " + (", ".join(changed) if changed else "ничего"))
+        return OK
+    if action == "check":
+        if not args.paths:
+            raise SemaError("Укажи пути для проверки: policy check <путь> [...]")
+        task = _policy_task(args)
+        pol = (
+            policy_mod.Policy.for_root(project_root(), task_id=task.id)
+            if task
+            else policy_mod.Policy.for_root(project_root())
+        )
+        base = task.target if task else pol.root
+        denied = 0
+        for item in args.paths:
+            candidate = Path(item)
+            if not candidate.is_absolute():
+                candidate = Path(base) / candidate
+            if pol.is_denied(candidate):
+                denied += 1
+                say(f"запрещено: {pol.reason(candidate)}")
+            else:
+                say(f"разрешено: {item}")
+        return FAIL if denied else OK
+    if action == "sync":
+        pol = policy_mod.Policy.for_root(project_root())
+        info = policy_mod.sync_hosts(project_root(), policy=pol)
+        say(f"Claude Code: {info['claude']}")
+        for item in info["opencode"]:
+            say(f"OpenCode: {item}")
+        if info["backup"]:
+            say(f"Резервная копия: {info['backup']}")
+        return OK
+    raise SemaError(f"Неизвестное действие policy: {action}")
+
+
+def cmd_parallel(args) -> int:
+    if args.action == "plan":
+        task = pick_task(args)
+        body = read_input(args)
+        record = parallel_mod.plan(task, body)
+        say(f"План: {record['path']} · этапов {len(record['stages'])}")
+        for index, stage in enumerate(record["stages"], 1):
+            files = ", ".join(stage.get("files") or []) or "—"
+            say(f"  {index}. {stage['title']} · {files}")
+        say("")
+        say("Теперь зафиксируй режим: parallel start <ид> --mode parallel")
+        return OK
+    if args.action == "start":
+        if not args.mode:
+            raise SemaError("Укажи режим: --mode sequential|parallel")
+        task = pick_task(args)
+        info = parallel_mod.start(task, args.mode, reason=args.reason or "")
+        if info["forced"]:
+            say(f"Параллельный режим недоступен — выбран последовательный: {info['reason']}")
+        else:
+            say(f"Режим выполнения: {info['mode']}")
+        say("")
+        print_action(task)
+        return OK
+    task = pick_task(args)
+    if args.action == "ready":
+        say(parallel_mod.render_ready(task))
+    else:
+        say(parallel_mod.render_status(task))
     return OK
 
 
@@ -647,6 +915,17 @@ def cmd_doctor(args) -> int:
     say(f"Максимум попыток: {cfg.get('max_attempts')}")
     say(f"Git: {'есть' if snapshots.git_available() else 'НЕТ'}")
     say(f"Docker: {'готов' if toolchain.docker_ready() else 'нет/не запущен'}")
+    pol = policy_mod.Policy.for_root(project_root())
+    say(f"Политика: {pol.summary()}")
+    workflows = workflow_mod.load_all()
+    active = workflow_mod.active()
+    say(f"Воркфлоу: {len(workflows)} · активный {active.get('title')} ({active.get('id')})")
+    settings = project_root() / ".claude" / "settings.json"
+    plugin = project_root() / ".opencode" / "plugins" / "sema-policy" / "index.ts"
+    say(
+        "Хуки: "
+        f"Claude {settings.exists()}, OpenCode {plugin.exists()}"
+    )
     problems = expertise.validate_all()
     say(f"Экспертиза: {'ок' if not problems else f'{len(problems)} проблем'}")
     for problem in problems:
@@ -675,6 +954,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path", nargs="?", default=None)
     p.add_argument("--apply", action="store_true")
     p.add_argument("--force", action="store_true")
+    p.add_argument(
+        "--exclude",
+        action="append",
+        default=None,
+        help="дополнительные исключения относительно корня проекта (через запятую)",
+    )
     p.set_defaults(handler=cmd_init)
 
     p = sub.add_parser("new", help="создать задачу")
@@ -685,6 +970,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tests", default=None, help="yes|no")
     p.add_argument("--design", default="none", help="none|manual|auto")
     p.add_argument("--sandbox", default=None, help="auto|docker|subprocess")
+    p.add_argument("--workflow", default=None, help="название или ИД воркфлоу")
     p.add_argument("--id", dest="task_id", default=None)
     p.set_defaults(handler=cmd_new)
 
@@ -710,7 +996,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("advance", help="перейти на следующую стадию")
     p.add_argument("id", nargs="?")
-    p.add_argument("--to", default=None, choices=STAGES)
+    p.add_argument("--to", default=None)
     p.add_argument("--note", default=None)
     p.set_defaults(handler=cmd_advance, cmd_hint="advance")
 
@@ -804,6 +1090,37 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("doctor", help="самодиагностика")
     p.set_defaults(handler=cmd_doctor)
+
+    p = sub.add_parser("workflow", help="воркфлоу задач")
+    p.add_argument(
+        "action",
+        choices=["list", "show", "set", "use", "apply", "switch", "validate", "reset"],
+    )
+    p.add_argument("name", nargs="?", default=None)
+    p.add_argument("workflow", nargs="?", default=None)
+    p.add_argument("--name", dest="wf_name", default=None)
+    p.add_argument("--id", dest="workflow_id", default=None)
+    p.add_argument("--file", default="-")
+    p.add_argument("--text", default=None)
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(handler=cmd_workflow, cmd_hint="workflow")
+
+    p = sub.add_parser("policy", help="политика исключений")
+    p.add_argument("action", choices=["show", "add", "remove", "check", "sync"])
+    p.add_argument("paths", nargs="*", default=[])
+    p.add_argument("--task", default=None, help="ИД задачи для уровня task")
+    p.add_argument("--level", choices=["project", "task"], default=None)
+    p.add_argument("--verbose", action="store_true")
+    p.set_defaults(handler=cmd_policy, cmd_hint="policy")
+
+    p = sub.add_parser("parallel", help="параллельный режим (только чтение)")
+    p.add_argument("action", choices=["plan", "start", "status", "ready"])
+    p.add_argument("id", nargs="?")
+    p.add_argument("--mode", choices=["sequential", "parallel"], default=None)
+    p.add_argument("--reason", default=None)
+    p.add_argument("--file", default="-")
+    p.add_argument("--text", default=None)
+    p.set_defaults(handler=cmd_parallel, cmd_hint="parallel")
 
     return parser
 

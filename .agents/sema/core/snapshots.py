@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import policy as policy_mod
 from paths import SEMA_ROOT, load_config, now_iso, read_json, sha256_file, write_json
 from state import SemaError, Task
 
@@ -17,15 +18,18 @@ IGNORE_DIRS = {
 IGNORE_FILES = {".DS_Store", "Thumbs.db"}
 
 
-def iter_files(target: Path):
+def iter_files(target: Path, policy: policy_mod.Policy | None = None):
     for root, dirs, files in os.walk(target):
         dirs[:] = sorted(directory for directory in dirs if directory not in IGNORE_DIRS)
         for name in sorted(files):
             if name in IGNORE_FILES:
                 continue
             path = Path(root) / name
-            if path.is_file():
-                yield path
+            if not path.is_file():
+                continue
+            if policy is not None and policy.is_denied(path):
+                continue
+            yield path
 
 
 def git_available() -> bool:
@@ -99,8 +103,9 @@ def snapshot(task: Task, label: str = "") -> dict:
     total = 0
     entries: list[dict] = []
     skipped: list[str] = []
+    pol = policy_mod.Policy.for_root(target)
 
-    for path in iter_files(target):
+    for path in iter_files(target, pol):
         try:
             size = path.stat().st_size
         except OSError:
@@ -162,7 +167,8 @@ def rollback(task: Task, attempt: int, *, clean: bool = False) -> dict:
 
     removed: list[str] = []
     if clean:
-        for path in iter_files(target):
+        pol = policy_mod.Policy.for_root(target)
+        for path in iter_files(target, pol):
             relative = path.relative_to(target).as_posix()
             if relative not in known:
                 path.unlink()

@@ -16,13 +16,13 @@ CLI_SRC = SEMA_SRC / "core" / "cli.py"
 class SemaCLITestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="sema-test-"))
-        self.root = self.tmp / "sema"
+        self.root = self.tmp / ".agents" / "sema"
         shutil.copytree(
             SEMA_SRC,
             self.root,
             ignore=shutil.ignore_patterns("runs", ".git", "__pycache__", "*.pyc"),
         )
-        (self.root / "runs").mkdir(exist_ok=True)
+        (self.root / "runs").mkdir(parents=True, exist_ok=True)
         self.target = self.tmp / "proj"
         self.target.mkdir()
 

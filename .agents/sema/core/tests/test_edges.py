@@ -100,6 +100,8 @@ class EdgeCaseTest(SemaCLITestCase):
         text = (self.root / "expertise" / "programming" / "go.md").read_text(encoding="utf-8")
         self.assertEqual(text.count("[Магия]"), 1)
         self.assertIn("вес 2", text)
+        index = (self.root / "expertise" / "index.md").read_text(encoding="utf-8")
+        self.assertIn("programming/go.md", index)
 
 
 if __name__ == "__main__":

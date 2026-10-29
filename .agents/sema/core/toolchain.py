@@ -65,13 +65,16 @@ def _local_bin(target: Path, name: str) -> bool:
     return any((base / candidate).exists() for candidate in (name, f"{name}.cmd", f"{name}.ps1"))
 
 
-def _php_files(target: Path, limit: int = 40) -> list[Path]:
+def _php_files(target: Path, limit: int = 40, policy=None) -> list[Path]:
     files: list[Path] = []
     for root, dirs, names in os.walk(target):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for name in names:
             if name.endswith(".php"):
-                files.append(Path(root) / name)
+                path = Path(root) / name
+                if policy is not None and policy.is_denied(path):
+                    continue
+                files.append(path)
                 if len(files) >= limit:
                     return files
     return files
@@ -80,10 +83,16 @@ def _php_files(target: Path, limit: int = 40) -> list[Path]:
 def linters(target: Path, stack: str) -> list[dict]:
     commands: list[dict] = []
     stack = stack or detect_stack(target)
+    try:
+        import policy as policy_mod
+
+        pol = policy_mod.Policy.for_root(target)
+    except Exception:
+        pol = None
 
     if stack == "php" and exe("php"):
         php = exe("php") or []
-        for path in _php_files(target):
+        for path in _php_files(target, policy=pol):
             commands.append({"name": f"php -l {path.relative_to(target)}", "argv": php + ["-l", str(path)], "kind": "lint"})
     elif stack == "go" and exe("go"):
         go = exe("go") or []
@@ -107,6 +116,16 @@ def linters(target: Path, stack: str) -> list[dict]:
         commands.append({"name": "cargo check", "argv": (exe("cargo") or []) + ["check", "--quiet"], "kind": "lint"})
     elif stack == "java" and exe("mvn"):
         commands.append({"name": "mvn -q -DskipTests compile", "argv": (exe("mvn") or []) + ["-q", "-DskipTests", "compile"], "kind": "lint"})
+    elif stack == "godot":
+        godot = exe("godot") or exe("godot4")
+        if godot:
+            commands.append(
+                {
+                    "name": "godot --headless --quit",
+                    "argv": godot + ["--headless", "--path", ".", "--quit"],
+                    "kind": "lint",
+                }
+            )
 
     return commands
 
@@ -138,6 +157,17 @@ def test_commands(target: Path, stack: str) -> list[dict]:
             commands.append({"name": "unittest", "argv": [sys.executable, "-m", "unittest", "discover", "-q"], "kind": "test"})
     elif stack == "rust" and exe("cargo"):
         commands.append({"name": "cargo test", "argv": (exe("cargo") or []) + ["test", "--quiet"], "kind": "test"})
+    elif stack == "godot":
+        godot = exe("godot") or exe("godot4")
+        if godot and (target / "addons" / "gut").exists():
+            commands.append(
+                {
+                    "name": "gut (godot)",
+                    "argv": godot
+                    + ["--headless", "--path", ".", "-s", "addons/gut/gut_cmdln.gd"],
+                    "kind": "test",
+                }
+            )
 
     return commands
 
