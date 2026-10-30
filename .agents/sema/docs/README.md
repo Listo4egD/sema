@@ -89,8 +89,29 @@ sh sema install ~/projects/myapp
 
 Переустановка — служебная операция, тоже из терминала:
 `sema.cmd install D:\Projects\myapp --force`. Она не теряет данные:
-`runs/`, `workflows/`, `policy/project.json`, профили агентов и `backups/`
-сохраняются и возвращаются на место.
+`runs/`, `workflows/`, `policy/project.json`, `expertise/`, профили и реестр агентов,
+`config.json` и `backups/` сохраняются и возвращаются на место. Запускай её из
+исходной поставки SEMA, а не из уже установленной копии проекта.
+
+### Что установка не трогает
+
+- Исходные файлы проекта: SEMA пишет только в `.agents/sema/` и в свои адаптеры
+  `.opencode/agents/sema-*`, `.opencode/commands/sema.md`, `.opencode/skills/sema/`,
+  `.opencode/plugins/sema-policy/`, `.claude/agents/sema-*`, `.claude/commands/sema.md`,
+  `.claude/skills/sema/`.
+- Git проекта и `.gitignore`: система только читает `.gitignore`, чтобы предупредить.
+  Коммиты идут в собственный `.agents/sema/.git`.
+- Перед перезаписью файлов хостов делается резервная копия в
+  `.agents/sema/backups/<время>/hosts/`. Настройки `.claude/settings.json`
+  дополняются, чужие ключи сохраняются.
+
+Установка собирается во временном каталоге: если копирование или синхронизация
+не удались, прежняя система остаётся на месте. `--force` сохраняет и ваши
+файлы внутри `.agents/sema`, которых нет в поставке.
+
+Установка откажется работать, если `.agents/sema` — символическая ссылка,
+если источник и цель пересекаются, если цель — корень диска, или если
+`.claude/settings.json` содержит невалидный JSON: такой файл не перезаписывается.
 
 Распознаются стеки: php, js/ts, python, go, rust, java/kotlin, c#/c/c++, ruby, swift,
 godot (GDScript). Если манифест лежит в подкаталоге (например, `Prototype/project.godot`),

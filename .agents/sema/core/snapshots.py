@@ -53,12 +53,26 @@ def git_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess | None:
         return None
 
 
+def _own_git(root: Path) -> bool:
+    """True, только если в root лежит собственный репозиторий, а не git проекта."""
+    if not (root / ".git").exists():
+        return False
+    result = git_run(["rev-parse", "--show-toplevel"], root)
+    if not result or result.returncode != 0:
+        return False
+    try:
+        top = Path(result.stdout.strip()).resolve()
+    except (OSError, ValueError):
+        return False
+    return top == root.resolve()
+
+
 def git_init(root: Path) -> bool:
     if not git_available():
         return False
     # Собственный репозиторий системы, а не родительский git проекта.
     if (root / ".git").exists():
-        return True
+        return _own_git(root)
     init = git_run(["init"], root)
     if not init or init.returncode != 0:
         return False
@@ -71,8 +85,8 @@ def git_commit(message: str) -> bool:
     if not git_available():
         return False
     root = SEMA_ROOT
-    check = git_run(["rev-parse", "--is-inside-work-tree"], root)
-    if not check or check.returncode != 0:
+    # Никогда не коммитим в родительский git проекта.
+    if not _own_git(root):
         return False
     git_run(["add", "-A"], root)
     result = git_run(["commit", "-m", message, "--no-gpg-sign"], root)

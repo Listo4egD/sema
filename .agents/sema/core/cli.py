@@ -140,6 +140,7 @@ def cmd_install(args) -> int:
     info = install_project(args.project, source=args.source, force=args.force)
     say(f"Установлено: {info['root']}")
     say(f"Собственный git: {'инициализирован' if info['git'] else 'НЕ инициализирован (нет git в PATH)'}")
+    say("Исходные файлы проекта, git проекта и .gitignore не изменяются.")
     if info.get("preserved"):
         say("Сохранено при переустановке: " + ", ".join(info["preserved"]))
     say("")

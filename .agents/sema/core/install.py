@@ -1,4 +1,12 @@
-"""Установка SEMA в целевой проект."""
+"""Установка SEMA в целевой проект.
+
+Безопасность:
+- пишем только в `<проект>/.agents/sema` и известные файлы адаптеров хостов;
+- исходные файлы проекта не читаем и не изменяем;
+- при переустановке сохраняем данные системы и делаем резервные копии
+  перезаписываемых файлов хостов;
+- сборка идёт во временном каталоге, подмена — только после успешной сборки.
+"""
 from __future__ import annotations
 
 import os
@@ -9,7 +17,7 @@ from pathlib import Path
 
 import policy as policy_mod
 from help_text import HELP_TEXT
-from paths import SEMA_ROOT
+from paths import SEMA_ROOT, read_json, read_text, write_json, write_text
 from snapshots import git_init
 from state import SemaError
 
@@ -18,14 +26,17 @@ IGNORE = shutil.ignore_patterns(
 )
 
 # Что нельзя потерять при переустановке: история системы, результаты задач,
-# воркфлоу пользователя, его исключения, профили агентов и резервные копии.
+# воркфлоу, исключения, профили, реестр, экспертиза и настройки.
 PRESERVE = (
     ".git",
     "runs",
     "workflows",
     "backups",
     "agents/profiles",
+    "agents/registry.json",
     "policy/project.json",
+    "expertise",
+    "config.json",
 )
 
 GITIGNORE_LINES = [
@@ -52,6 +63,8 @@ def is_ignored(project: Path) -> bool:
 
 def install(project_dir: str, *, source: str | None = None, force: bool = False) -> dict:
     project = Path(project_dir).expanduser().resolve()
+    if project.exists() and not project.is_dir():
+        raise SemaError(f"Путь проекта не является каталогом: {project}")
     if not project.exists():
         project.mkdir(parents=True)
 
@@ -60,6 +73,10 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
         raise SemaError(f"Источник не похож на SEMA: {src}")
 
     dst = project / ".agents" / "sema"
+    _assert_safe_paths(project, src, dst)
+    pol = policy_mod.Policy.for_root(project)
+    policy_mod.validate_host_settings(project)
+
     preserved: list[str] = []
     stash: Path | None = None
     if dst.exists():
@@ -67,20 +84,59 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
             raise SemaError(
                 f"SEMA уже установлена: {dst}. Используй --force для переустановки."
             )
+        if dst.is_symlink() or not dst.is_dir():
+            raise SemaError(f"Каталог системы должен быть обычным каталогом: {dst}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
         stash = Path(tempfile.mkdtemp(prefix=".sema-upgrade-", dir=str(dst.parent)))
         preserved = _stash(dst, stash)
-        _rmtree(dst)
+        if _stash_custom(dst, stash / "custom", src):
+            preserved.append("свои файлы")
 
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, dst, ignore=IGNORE)
+    # Собираем новую версию рядом, ничего не удаляя у проекта.
+    stage_root: Path | None = None
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        stage_root = Path(tempfile.mkdtemp(prefix=".sema-stage-", dir=str(dst.parent)))
+        staged = stage_root / "sema"
+        shutil.copytree(src, staged, ignore=IGNORE)
+        if stash is not None:
+            _restore(staged, stash)
+            _restore_custom(staged, stash / "custom")
+        (staged / "runs").mkdir(exist_ok=True)
+    except Exception:
+        if stash is not None:
+            _restore(dst, stash)
+            _restore_custom(dst, stash / "custom")
+            _rmtree(stash)
+        if stage_root is not None:
+            _rmtree(stage_root)
+        raise
+
+    old_root: Path | None = None
+    try:
+        if dst.exists():
+            old_root = Path(tempfile.mkdtemp(prefix=".sema-old-", dir=str(dst.parent)))
+            shutil.move(str(dst), str(old_root / "sema"))
+        shutil.move(str(stage_root / "sema"), str(dst))
+    except Exception:
+        if dst.exists():
+            _rmtree(dst)
+        if old_root is not None and (old_root / "sema").exists():
+            shutil.move(str(old_root / "sema"), str(dst))
+        if stage_root is not None:
+            _rmtree(stage_root)
+        raise
+    finally:
+        if old_root is not None:
+            _rmtree(old_root)
+
     if stash is not None:
-        _restore(dst, stash)
         _rmtree(stash)
-    (dst / "runs").mkdir(exist_ok=True)
+    if stage_root is not None:
+        _rmtree(stage_root)
 
     git_ok = git_init(dst)
 
-    pol = policy_mod.Policy.for_root(project)
     hosts = policy_mod.sync_hosts(project, policy=pol, help_text=HELP_TEXT)
 
     return {
@@ -93,6 +149,32 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
         "gitignore_lines": GITIGNORE_LINES,
         "policy_sync": hosts,
     }
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    try:
+        return path == root or root in path.parents
+    except (OSError, ValueError):
+        return False
+
+
+def _assert_safe_paths(project: Path, src: Path, dst: Path) -> None:
+    """Не даём установке выйти за проект или затереть собственный исходник."""
+    project = project.resolve()
+    src = src.resolve()
+    dst = dst.resolve() if dst.exists() else (project / ".agents" / "sema").resolve()
+    if project == Path(project.anchor):
+        raise SemaError("Нельзя устанавливать SEMA в корень диска")
+    if dst == project or not _is_inside(dst, project):
+        raise SemaError(f"Каталог системы выходит за корень проекта: {dst}")
+    if _is_inside(dst, src) or _is_inside(src, dst):
+        raise SemaError(
+            "Источник и каталог установки пересекаются. "
+            "Запусти установку из отдельной копии SEMA."
+        )
+    agents = project / ".agents"
+    if agents.is_symlink() or dst.is_symlink():
+        raise SemaError("Символические ссылки в .agents запрещены: установка небезопасна")
 
 
 def _stash(dst: Path, stash: Path) -> list[str]:
@@ -109,14 +191,47 @@ def _stash(dst: Path, stash: Path) -> list[str]:
     return kept
 
 
+def _stash_custom(dst: Path, stash: Path, src: Path) -> list[str]:
+    """Сохраняет файлы, которых нет в исходной поставке (пользовательские)."""
+    kept: list[str] = []
+    for root, _dirs, files in os.walk(dst):
+        for name in files:
+            path = Path(root) / name
+            rel = path.relative_to(dst)
+            if path.is_symlink() or (src / rel).exists():
+                continue
+            target = stash / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(path), str(target))
+            kept.append(rel.as_posix())
+    return kept
+
+
+def _restore_custom(dst: Path, source: Path) -> None:
+    if not source.exists():
+        return
+    for root, _dirs, files in os.walk(source):
+        for name in files:
+            path = Path(root) / name
+            rel = path.relative_to(source)
+            target = dst / rel
+            if target.exists():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+
+
 def _rmtree(path: Path) -> None:
     """Удаляет каталог, снимая защиту «только чтение» (git-паки в .git)."""
     if not path.exists():
         return
     for root, _dirs, files in os.walk(path):
         for name in files:
+            full = os.path.join(root, name)
+            if os.path.islink(full):
+                continue
             try:
-                os.chmod(os.path.join(root, name), stat.S_IWRITE)
+                os.chmod(full, stat.S_IWRITE)
             except OSError:
                 pass
     shutil.rmtree(path)
@@ -130,7 +245,89 @@ def _restore(dst: Path, stash: Path) -> None:
             continue
         target = dst / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
+        if rel == "expertise" and source.is_dir():
+            _restore_expertise(target, source)
+        elif rel == "agents/registry.json" and source.is_file():
+            _restore_registry(target, source)
+        elif rel == "config.json" and source.is_file():
+            _restore_config(target, source)
+        elif source.is_dir():
             shutil.copytree(source, target, dirs_exist_ok=True)
         else:
             shutil.copy2(source, target)
+
+
+def _restore_expertise(target: Path, source: Path) -> None:
+    """Сохраняет экспертизу проекта и изученные правила, не теряя новые файлы."""
+    fresh_index = target / "index.md"
+    fresh_text = read_text(fresh_index, "") if fresh_index.exists() else ""
+    shutil.copytree(source, target, dirs_exist_ok=True)
+    old_text = read_text(target / "index.md", "") if (target / "index.md").exists() else ""
+    merged = _merge_index(fresh_text, old_text)
+    if merged != old_text:
+        write_text(fresh_index, merged)
+
+
+def _merge_index(fresh: str, old: str) -> str:
+    """Объединяет строки таблицы индекса: свежие первыми, старые уникальные следом."""
+    fresh = (fresh or "").rstrip()
+    if not old.strip():
+        return fresh + ("\n" if fresh else "")
+    if not fresh:
+        return old.rstrip() + "\n"
+    fresh_keys = {key for key, _line in _index_rows(fresh)}
+    extra = [line for key, line in _index_rows(old) if key not in fresh_keys]
+    if not extra:
+        return fresh + "\n"
+    return fresh + "\n" + "\n".join(extra) + "\n"
+
+
+def _index_rows(text: str) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if not cells or not cells[0] or cells[0].lower() == "id":
+            continue
+        if all(set(cell) <= set("-: ") for cell in cells):
+            continue
+        rows.append((cells[0].lower(), line))
+    return rows
+
+
+def _restore_registry(target: Path, source: Path) -> None:
+    fresh = read_json(target, {}) or {}
+    old = read_json(source, {}) or {}
+    agents = list(old.get("agents") or [])
+    known = {str(item.get("id")) for item in agents if isinstance(item, dict)}
+    for item in fresh.get("agents") or []:
+        if isinstance(item, dict) and str(item.get("id")) not in known:
+            agents.append(item)
+    merged = {
+        "version": fresh.get("version", old.get("version", 1)),
+        "agents": agents,
+    }
+    if merged == fresh:
+        return
+    write_json(target, merged)
+
+
+def _restore_config(target: Path, source: Path) -> None:
+    fresh = read_json(target, {}) or {}
+    old = read_json(source, {}) or {}
+    merged = _deep_merge(fresh, old)
+    if merged == fresh:
+        return
+    write_json(target, merged)
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    result = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result

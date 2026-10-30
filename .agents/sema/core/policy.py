@@ -21,6 +21,7 @@ from paths import (
     read_json,
     read_text,
     write_json,
+    write_text,
 )
 from state import SemaError
 
@@ -170,11 +171,12 @@ class Policy:
         allow = default_allow()
         custom: list[str] = []
         sources: dict = {"root": str(base)}
+        project_policy = base / ".agents" / "sema" / "policy" / "project.json"
         if include_project:
-            data = read_json(PROJECT_POLICY_PATH, {}) or {}
+            data = read_json(project_policy, {}) or {}
             if isinstance(data, dict):
                 custom = [str(item) for item in (data.get("custom") or []) if item]
-                sources["project"] = str(PROJECT_POLICY_PATH)
+                sources["project"] = str(project_policy)
         task_custom: list[str] = []
         if task_id:
             task_file = RUNS_DIR / task_id / "policy.json"
@@ -437,11 +439,12 @@ def write_adapters(
     policy: Policy | None = None,
     help_text: str = HELP_TEXT,
     kinds: tuple[str, ...] = ADAPTER_KINDS,
+    backup_dir: Path | None = None,
 ) -> list[str]:
     """Записать адаптеры хостов (агенты, команды, скиллы) в проект.
 
     Скиллы копируются рекурсивно, чтобы рядом с `SKILL.md` можно было держать
-    справочники и скрипты. Возвращает пути, записанные относительно проекта.
+    справочники и скрипты. Изменённые файлы хостов сохраняются в backup_dir.
     """
     project = project.expanduser().resolve()
     pol = policy or Policy.for_root(project)
@@ -453,11 +456,87 @@ def write_adapters(
                 continue
             for item in sorted(source_dir.rglob("*.md")):
                 target = project / host_dir / kind / item.relative_to(source_dir)
-                target.parent.mkdir(parents=True, exist_ok=True)
                 text = render_adapter(read_text(item), pol, help_text=help_text)
-                target.write_text(text, encoding="utf-8", newline="\n")
+                if target.is_symlink():
+                    raise SemaError(f"Символическая ссылка вместо адаптера запрещена: {target}")
+                if target.exists() and target.is_file() and read_text(target) == text:
+                    written.append(target.relative_to(project).as_posix())
+                    continue
+                if target.exists() and backup_dir is not None:
+                    _backup_file(target, backup_dir, project)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                write_text(target, text)
                 written.append(target.relative_to(project).as_posix())
     return written
+
+
+def _backup_file(path: Path, backup_dir: Path, project: Path) -> None:
+    if not path.exists() or not path.is_file():
+        return
+    try:
+        relative = path.relative_to(project)
+    except ValueError:
+        return
+    destination = backup_dir / "hosts" / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, destination)
+
+
+def _backup_tree(path: Path, backup_dir: Path, project: Path) -> None:
+    if not path.exists():
+        return
+    try:
+        relative = path.relative_to(project)
+    except ValueError:
+        return
+    destination = backup_dir / "hosts" / relative
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(path, destination)
+
+
+def validate_host_settings(project: Path) -> None:
+    """Проверить настройки Claude Code до любых изменений проекта."""
+    project = project.expanduser().resolve()
+    _assert_host_paths(project)
+    _read_claude_settings(project / ".claude" / "settings.json")
+
+
+def _assert_host_paths(project: Path) -> None:
+    for name in (".claude", ".opencode"):
+        path = project / name
+        if path.is_symlink():
+            raise SemaError(f"Символическая ссылка в конфиге хоста запрещена: {path}")
+    settings = project / ".claude" / "settings.json"
+    if settings.is_symlink():
+        raise SemaError(f"Символическая ссылка вместо настроек запрещена: {settings}")
+
+
+def _read_claude_settings(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    data = read_json(path, None)
+    if not isinstance(data, dict):
+        raise SemaError(
+            f"Не удалось прочитать JSON настроек: {path}. "
+            "Исправьте файл и повторите — SEMA не перезаписывает его вслепую."
+        )
+    permissions = data.get("permissions")
+    if permissions is not None and not isinstance(permissions, dict):
+        raise SemaError(f"В {path} поле permissions должно быть объектом")
+    if isinstance(permissions, dict):
+        deny = permissions.get("deny")
+        if deny is not None and not isinstance(deny, list):
+            raise SemaError(f"В {path} поле permissions.deny должно быть списком")
+    hooks = data.get("hooks")
+    if hooks is not None and not isinstance(hooks, dict):
+        raise SemaError(f"В {path} поле hooks должно быть объектом")
+    if isinstance(hooks, dict):
+        pre = hooks.get("PreToolUse")
+        if pre is not None and not isinstance(pre, list):
+            raise SemaError(f"В {path} поле hooks.PreToolUse должно быть списком")
+    return data
 
 
 def sync_hosts(
@@ -469,6 +548,7 @@ def sync_hosts(
     """Дописать правила и хуки в конфиги хостов, сохранив остальное."""
     project = project.expanduser().resolve()
     pol = policy or Policy.for_root(project)
+    _assert_host_paths(project)
     backup_dir = (
         project / ".agents" / "sema" / "backups"
     ) / now_iso().replace(":", "-").replace(" ", "_")
@@ -477,13 +557,7 @@ def sync_hosts(
     # Claude Code: settings.json + PreToolUse.
     settings_path = project / ".claude" / "settings.json"
     settings_path.parent.mkdir(parents=True, exist_ok=True)
-    original = read_json(settings_path, {}) or {}
-    if not isinstance(original, dict):
-        original = {}
-    if settings_path.exists():
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(settings_path, backup_dir / "claude-settings.json")
-        result["backup"] = str(backup_dir)
+    original = _read_claude_settings(settings_path)
     settings = json.loads(json.dumps(original))
     permissions = settings.get("permissions")
     if not isinstance(permissions, dict):
@@ -521,20 +595,30 @@ def sync_hosts(
         )
     hooks["PreToolUse"] = pre
     settings["hooks"] = hooks
-    write_json(settings_path, settings)
+    if not settings_path.exists() or settings != original:
+        if settings_path.exists():
+            _backup_file(settings_path, backup_dir, project)
+        write_json(settings_path, settings)
     result["claude"] = str(settings_path)
 
     # OpenCode: плагин и перегенерация адаптеров с правилами.
     plugin_src = ADAPTERS_DIR / "opencode" / "plugins" / "sema-policy"
     plugin_dst = project / ".opencode" / "plugins" / "sema-policy"
     if plugin_src.exists():
+        if plugin_dst.is_symlink():
+            raise SemaError(f"Символическая ссылка вместо плагина запрещена: {plugin_dst}")
         if plugin_dst.exists():
+            _backup_tree(plugin_dst, backup_dir, project)
             shutil.rmtree(plugin_dst)
         shutil.copytree(plugin_src, plugin_dst)
         result["opencode"].append(str(plugin_dst))
 
     # Агенты, команды и скиллы обоих хостов: справка встроена, Python не нужен.
-    adapters = write_adapters(project, policy=pol, help_text=help_text)
+    adapters = write_adapters(
+        project, policy=pol, help_text=help_text, backup_dir=backup_dir
+    )
     result["adapters"] = adapters
     result["opencode"] = list(adapters)
+    if backup_dir.exists():
+        result["backup"] = str(backup_dir)
     return result

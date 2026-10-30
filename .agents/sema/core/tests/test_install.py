@@ -25,6 +25,7 @@ class InstallTest(SemaCLITestCase):
         out = self.cli("install", app, expect=0)
         self.assertIn("Установлено", out.stdout)
         self.assertIn("/sema init", out.stdout)
+        self.assertIn("не изменяются", out.stdout)
         self.assertNotIn("core/cli.py", out.stdout)
 
         installed = app / ".agents" / "sema"
@@ -106,6 +107,129 @@ class InstallTest(SemaCLITestCase):
         self.assertEqual(
             Path(top.stdout.strip()).resolve(), own_git.parent.resolve()
         )
+
+    def test_force_preserves_expertise_registry_and_config(self) -> None:
+        app = self.app()
+        self.cli("install", app, expect=0)
+        installed = app / ".agents" / "sema"
+
+        project_note = installed / "expertise" / "project.md"
+        project_note.write_text("мой проект\n", encoding="utf-8")
+        godot_note = installed / "expertise" / "programming" / "godot.md"
+        godot_note.write_text("правила godot\n", encoding="utf-8")
+        index = installed / "expertise" / "index.md"
+        index.write_text(
+            index.read_text(encoding="utf-8")
+            + "| godot-project | programming | godot | сцены, сигналы | programming/godot.md | для godot |\n",
+            encoding="utf-8",
+        )
+
+        registry_path = installed / "agents" / "registry.json"
+        registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        registry["agents"].append(
+            {"id": "custom-worker", "name": "Свой", "domain": "any", "stack": [], "tags": []}
+        )
+        registry_path.write_text(json.dumps(registry), encoding="utf-8")
+
+        config_path = installed / "config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["max_attempts"] = 7
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        self.cli("install", app, "--force", expect=0)
+
+        self.assertEqual(project_note.read_text(encoding="utf-8"), "мой проект\n")
+        self.assertEqual(godot_note.read_text(encoding="utf-8"), "правила godot\n")
+        index_text = index.read_text(encoding="utf-8")
+        self.assertIn("godot-project", index_text)
+        self.assertIn("prog-general", index_text)
+        ids = {
+            item["id"]
+            for item in json.loads(registry_path.read_text(encoding="utf-8"))["agents"]
+        }
+        self.assertIn("custom-worker", ids)
+        self.assertIn("general-worker", ids)
+        self.assertEqual(
+            json.loads(config_path.read_text(encoding="utf-8"))["max_attempts"], 7
+        )
+
+    def test_install_backs_up_overwritten_host_files(self) -> None:
+        app = self.app()
+        worker = app / ".opencode" / "agents" / "sema-worker.md"
+        worker.parent.mkdir(parents=True)
+        worker.write_text("мой старый воркер\n", encoding="utf-8")
+        settings_path = app / ".claude" / "settings.json"
+        settings_path.parent.mkdir(parents=True)
+        settings_path.write_text(
+            json.dumps({"theme": "dark", "permissions": {"allow": ["Read"]}}),
+            encoding="utf-8",
+        )
+
+        self.cli("install", app, expect=0)
+
+        self.assertNotEqual(worker.read_text(encoding="utf-8"), "мой старый воркер\n")
+        backups = list((app / ".agents" / "sema" / "backups").rglob("*"))
+        self.assertTrue(
+            any(
+                path.is_file()
+                and path.name == "sema-worker.md"
+                and path.read_text(encoding="utf-8") == "мой старый воркер\n"
+                for path in backups
+            )
+        )
+        self.assertTrue(any(path.name == "settings.json" for path in backups))
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        self.assertEqual(settings["theme"], "dark")
+        self.assertIn("Read", settings["permissions"]["allow"])
+        self.assertTrue(settings["permissions"]["deny"])
+
+    def test_install_refuses_to_overwrite_own_source(self) -> None:
+        result = self.cli("install", self.tmp, "--force", expect=None)
+        self.assertEqual(result.returncode, 5)
+        self.assertIn("пересекаются", result.stderr)
+        self.assertTrue((self.root / "core" / "cli.py").exists())
+
+    def test_force_preserves_user_files_inside_system(self) -> None:
+        app = self.app()
+        self.cli("install", app, expect=0)
+        installed = app / ".agents" / "sema"
+        note = installed / "my-notes" / "plan.txt"
+        note.parent.mkdir()
+        note.write_text("не удалять\n", encoding="utf-8")
+        script = installed / "core" / "my_helper.py"
+        script.write_text("# мой скрипт\n", encoding="utf-8")
+
+        self.cli("install", app, "--force", expect=0)
+
+        self.assertEqual(note.read_text(encoding="utf-8"), "не удалять\n")
+        self.assertEqual(script.read_text(encoding="utf-8"), "# мой скрипт\n")
+
+    def test_install_refuses_invalid_host_settings(self) -> None:
+        app = self.app()
+        settings_path = app / ".claude" / "settings.json"
+        settings_path.parent.mkdir(parents=True)
+        settings_path.write_text("{ это не json", encoding="utf-8")
+
+        result = self.cli("install", app, expect=None)
+
+        self.assertEqual(result.returncode, 5)
+        self.assertIn("Исправьте файл", result.stderr)
+        self.assertEqual(
+            settings_path.read_text(encoding="utf-8"), "{ это не json"
+        )
+
+    def test_install_does_not_modify_project_files(self) -> None:
+        app = self.app()
+        source = app / "src" / "game.gd"
+        source.parent.mkdir()
+        source.write_text("extends Node\n", encoding="utf-8")
+        readme = app / "README.md"
+        readme.write_text("# проект\n", encoding="utf-8")
+
+        self.cli("install", app, expect=0)
+
+        self.assertEqual(source.read_text(encoding="utf-8"), "extends Node\n")
+        self.assertEqual(readme.read_text(encoding="utf-8"), "# проект\n")
 
     def test_second_install_requires_force(self) -> None:
         app = self.app()
