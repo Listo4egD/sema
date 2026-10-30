@@ -39,6 +39,16 @@ def git_available() -> bool:
 def git_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess | None:
     if not git_available():
         return None
+    env = dict(os.environ)
+    for key in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
+        env.pop(key, None)
+    env["GIT_TERMINAL_PROMPT"] = "0"
     try:
         return subprocess.run(
             ["git", "-C", str(cwd)] + args,
@@ -48,6 +58,7 @@ def git_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess | None:
             errors="replace",
             timeout=60,
             shell=False,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return None

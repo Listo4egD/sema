@@ -74,16 +74,16 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
 
     dst = project / ".agents" / "sema"
     _assert_safe_paths(project, src, dst)
+    if dst.exists() and not force:
+        raise SemaError(
+            f"SEMA уже установлена: {dst}. Используй --force для переустановки."
+        )
     pol = policy_mod.Policy.for_root(project)
     policy_mod.validate_host_settings(project)
 
     preserved: list[str] = []
     stash: Path | None = None
     if dst.exists():
-        if not force:
-            raise SemaError(
-                f"SEMA уже установлена: {dst}. Используй --force для переустановки."
-            )
         if dst.is_symlink() or not dst.is_dir():
             raise SemaError(f"Каталог системы должен быть обычным каталогом: {dst}")
         dst.parent.mkdir(parents=True, exist_ok=True)
