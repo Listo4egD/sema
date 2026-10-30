@@ -17,7 +17,7 @@ from pathlib import Path
 
 import policy as policy_mod
 from help_text import HELP_TEXT
-from paths import SEMA_ROOT, read_json, read_text, write_json, write_text
+from paths import SEMA_ROOT, now_iso, read_json, read_text, write_json, write_text
 from snapshots import git_init
 from state import SemaError
 
@@ -251,10 +251,37 @@ def _restore(dst: Path, stash: Path) -> None:
             _restore_registry(target, source)
         elif rel == "config.json" and source.is_file():
             _restore_config(target, source)
+        elif rel == "agents/profiles" and source.is_dir():
+            _restore_profiles(target, source, dst / "backups" / _stamp())
         elif source.is_dir():
             shutil.copytree(source, target, dirs_exist_ok=True)
         else:
             shutil.copy2(source, target)
+
+
+def _stamp() -> str:
+    return now_iso().replace(":", "-").replace(" ", "_")
+
+
+def _restore_profiles(target: Path, source: Path, backup_root: Path) -> None:
+    """Системные профили обновляются, пользовательские сохраняются.
+
+    Файл, который есть в свежей поставке, считается системным: старая версия
+    уходит в `backups/<время>/profiles/`. Остальные профили не трогаем.
+    """
+    for root, _dirs, files in os.walk(source):
+        for name in files:
+            path = Path(root) / name
+            rel = path.relative_to(source)
+            fresh = target / rel
+            if fresh.exists():
+                if fresh.is_file() and read_text(fresh) != read_text(path):
+                    backup = backup_root / rel
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, backup)
+                continue
+            fresh.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, fresh)
 
 
 def _restore_expertise(target: Path, source: Path) -> None:
