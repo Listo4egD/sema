@@ -56,8 +56,8 @@ def git_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess | None:
 def git_init(root: Path) -> bool:
     if not git_available():
         return False
-    result = git_run(["rev-parse", "--is-inside-work-tree"], root)
-    if result and result.returncode == 0 and result.stdout.strip() == "true":
+    # Собственный репозиторий системы, а не родительский git проекта.
+    if (root / ".git").exists():
         return True
     init = git_run(["init"], root)
     if not init or init.returncode != 0:

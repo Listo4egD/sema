@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
+import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -77,6 +80,26 @@ class InstallTest(SemaCLITestCase):
             self.assertNotIn("{{SEMA_OFFLINE}}", text)
             self.assertIn("Справка по командам", text)
             self.assertIn("SEMA — самообучающаяся мультиагентная система", text)
+
+    def test_install_creates_own_git_inside_parent_repo(self) -> None:
+        if not shutil.which("git"):
+            self.skipTest("git не установлен")
+        app = self.app()
+        subprocess.run(
+            ["git", "init"], cwd=app, check=True, capture_output=True, text=True
+        )
+        self.cli("install", app, expect=0)
+        own_git = app / ".agents" / "sema" / ".git"
+        self.assertTrue(own_git.exists())
+        top = subprocess.run(
+            ["git", "-C", str(own_git.parent), "rev-parse", "--show-toplevel"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            Path(top.stdout.strip()).resolve(), own_git.parent.resolve()
+        )
 
     def test_second_install_requires_force(self) -> None:
         app = self.app()
