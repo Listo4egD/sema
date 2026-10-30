@@ -72,7 +72,6 @@ class InstallTest(SemaCLITestCase):
 
         for relative in (
             ".opencode/agents/sema-mentor.md",
-            ".opencode/commands/sema.md",
             ".claude/commands/sema.md",
         ):
             text = (app / relative).read_text(encoding="utf-8")
@@ -80,6 +79,11 @@ class InstallTest(SemaCLITestCase):
             self.assertNotIn("{{SEMA_OFFLINE}}", text)
             self.assertIn("Справка по командам", text)
             self.assertIn("SEMA — самообучающаяся мультиагентная система", text)
+
+        short = (app / ".opencode" / "commands" / "sema.md").read_text(encoding="utf-8")
+        self.assertNotIn("{{SEMA_HELP}}", short)
+        self.assertIn("Справка по командам", short)
+        self.assertIn("Python для этого не запускай", short)
 
     def test_install_creates_own_git_inside_parent_repo(self) -> None:
         if not shutil.which("git"):
