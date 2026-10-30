@@ -169,13 +169,17 @@ SSH/GPG, облачные конфиги, токены пакетных мене
 `.agents/sema/adapters/` — источник правды. `install` копирует:
 
 - OpenCode 2: `.opencode/agents/sema-{mentor,worker,tester,auditor,librarian}.md`,
-  `.opencode/commands/sema.md`, плагин `.opencode/plugins/sema-policy/`;
+  `.opencode/commands/sema.md`, `.opencode/skills/sema/SKILL.md`,
+  плагин `.opencode/plugins/sema-policy/`;
 - Claude Code: `.claude/agents/sema-{worker,tester,auditor,librarian}.md`,
-  `.claude/commands/sema.md` (протокол ментора живёт в команде, т.к. главная сессия — основная).
+  `.claude/commands/sema.md` (протокол ментора живёт в команде, т.к. главная сессия — основная),
+  `.claude/skills/sema/SKILL.md`.
 
 Права задаются в адаптерах: ментор и аудитор не могут править файлы, воркер и тестер
 не запускают линтеры и тесты — это делает ядро. В шаблоны агентов подставляются
-правила политики (`{{SEMA_POLICY_RULES}}`).
+правила политики (`{{SEMA_POLICY_RULES}}`), а в команду и скиллы — статическая справка
+(`{{SEMA_HELP}}`) и напоминание о границе Python (`{{SEMA_OFFLINE}}`). Поэтому справку
+и описание системы хост выводит сам, не запуская CLI.
 
 Правила в конфиге — только декларация. Реальная блокировка:
 

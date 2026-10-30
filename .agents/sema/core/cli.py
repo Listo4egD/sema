@@ -15,6 +15,7 @@ import reports
 import snapshots
 import toolchain
 import workflow as workflow_mod
+from help_text import HELP_TEXT
 from install import install as install_project
 from paths import SEMA_ROOT, ensure_utf8, load_config, project_root, read_text, write_text
 from state import (
@@ -130,64 +131,6 @@ def render_results(results: list[dict], status: str, extra_hint: str = "") -> st
 
 
 # ------------------------------------------------------------------ commands
-HELP_TEXT = """SEMA — самообучающаяся мультиагентная система
-
-Использование: sema <команда> [аргументы]
-
-Задачи
-  new "<задача>" --target <путь>    создать задачу (--workflow, --stack, --tests, --design)
-  list                              все задачи проекта
-  status [ид]                       статус задачи или таблица всех задач
-  next | continue [ид]              что делать дальше (действие + команда)
-  configure [ид]                    уточнить флаги: тесты, дизайн, стек, песочница
-  plan note|show [ид]               план задачи
-  criteria set|show|freeze [ид]     критерии приёмки и их заморозка
-  advance [ид] [--to ШАГ]           перейти на следующий шаг
-  slice [ид]                        собрать контекст экспертизы для воркера
-  lint | test [ид]                  запустить линтеры / тесты
-  retry [ид] --file -               новая попытка с патчем ошибок
-  report show|add [ид]              отчёты, находки, аудит
-  finish [ид] ok|fail               завершить задачу
-
-Воркфлоу и режим
-  workflow list|show|validate       список, показ и проверка воркфлоу
-  workflow set --name "<имя>"       создать воркфлоу из описания (--file -)
-  workflow use <имя>                сделать воркфлоу активным
-  workflow apply <ид> <воркфлоу>    сменить воркфлоу задачи (--force)
-  parallel plan <ид> --file -       план параллелизации
-  parallel start <ид> --mode ...    sequential (по умолчанию) или parallel
-  parallel status|ready <ид>        состояние и готовые к запуску шаги
-
-Политика исключений
-  policy show [--task <ид>]         эффективные исключения
-  policy add|remove <путь> [...]    добавить/убрать свои исключения
-  policy check <путь> [...]         проверить путь или команду
-  policy sync                       переписать правила и хуки хостов
-
-Проект
-  install <путь>                    установить систему в проект
-  init [путь] [--apply] [--exclude <путь>]
-                                    анализ проекта, экспертиза, политика, хуки
-  doctor                            самодиагностика
-
-Знания и агенты
-  knowledge merge|check             слияние правил в экспертизу / проверка файлов
-  registry list|match|add           профили агентов
-
-Снимки
-  snapshot [ид]                     снапшот текущей попытки
-  rollback [ид] --to N              откатить файлы к снапшоту
-  fork [ид] --at N                  ответвить задачу от попытки
-
-Примеры
-  .\\sema.cmd init D:\\Projects\\myapp
-  .\\sema.cmd new "Добавь API заказов" --target D:\\Projects\\myapp --workflow default --stack php
-  .\\sema.cmd workflow set --name "Строгий" --text "анализ -> код -> линтер -> тесты -> ревью"
-  .\\sema.cmd policy add private/
-  .\\sema.cmd next
-"""
-
-
 def cmd_help(args) -> int:
     say(HELP_TEXT)
     return OK
@@ -209,8 +152,8 @@ def cmd_install(args) -> int:
         say("Политика исключений:")
         if sync.get("claude"):
             say(f"  Claude Code: {sync['claude']}")
-        for item in sync.get("opencode") or []:
-            say(f"  OpenCode: {item}")
+        if sync.get("adapters"):
+            say(f"  Адаптеры хостов: {len(sync['adapters'])} файлов")
         if sync.get("backup"):
             say(f"  Резервная копия: {sync['backup']}")
         say("")
@@ -306,8 +249,7 @@ def cmd_init(args) -> int:
 
     hosts = policy_mod.sync_hosts(project_root(), policy=policy_mod.Policy.for_root(project_root()))
     say(f"Claude Code: {hosts['claude']}")
-    for item in hosts["opencode"]:
-        say(f"OpenCode: {item}")
+    say(f"Адаптеры хостов: {len(hosts.get('adapters') or [])} файлов")
     if hosts["backup"]:
         say(f"Резервная копия конфигов: {hosts['backup']}")
 
@@ -780,8 +722,7 @@ def cmd_policy(args) -> int:
         pol = policy_mod.Policy.for_root(project_root())
         info = policy_mod.sync_hosts(project_root(), policy=pol)
         say(f"Claude Code: {info['claude']}")
-        for item in info["opencode"]:
-            say(f"OpenCode: {item}")
+        say(f"Адаптеры хостов: {len(info.get('adapters') or [])} файлов")
         if info["backup"]:
             say(f"Резервная копия: {info['backup']}")
         return OK

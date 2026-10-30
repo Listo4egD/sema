@@ -52,6 +52,32 @@ class InstallTest(SemaCLITestCase):
         self.assertIn('"*.env"', text)
         self.assertIn("external_directory", text)
 
+    def test_install_adds_skills_and_embeds_help_without_python(self) -> None:
+        app = self.app()
+        self.cli("install", app, expect=0)
+        for relative in (
+            ".opencode/skills/sema/SKILL.md",
+            ".claude/skills/sema/SKILL.md",
+        ):
+            path = app / relative
+            self.assertTrue(path.exists(), relative)
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("{{SEMA_HELP}}", text)
+            self.assertNotIn("{{SEMA_OFFLINE}}", text)
+            self.assertIn("SEMA — самообучающаяся мультиагентная система", text)
+            self.assertIn("policy sync", text)
+
+        for relative in (
+            ".opencode/agents/sema-mentor.md",
+            ".opencode/commands/sema.md",
+            ".claude/commands/sema.md",
+        ):
+            text = (app / relative).read_text(encoding="utf-8")
+            self.assertNotIn("{{SEMA_HELP}}", text)
+            self.assertNotIn("{{SEMA_OFFLINE}}", text)
+            self.assertIn("Справка по командам", text)
+            self.assertIn("SEMA — самообучающаяся мультиагентная система", text)
+
     def test_second_install_requires_force(self) -> None:
         app = self.app()
         self.cli("install", app, expect=0)

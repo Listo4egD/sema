@@ -12,6 +12,7 @@ import re
 import shutil
 from pathlib import Path
 
+from help_text import HELP_TEXT, OFFLINE_NOTE
 from paths import (
     ADAPTERS_DIR,
     RUNS_DIR,
@@ -22,6 +23,9 @@ from paths import (
     write_json,
 )
 from state import SemaError
+
+HOST_DIRS = (("opencode", ".opencode"), ("claude", ".claude"))
+ADAPTER_KINDS = ("agents", "commands", "skills")
 
 POLICY_DIR = SEMA_ROOT / "policy"
 DEFAULTS_PATH = POLICY_DIR / "defaults.json"
@@ -410,20 +414,65 @@ def _tokens(command: str) -> list[str]:
 
 
 # ------------------------------------------------------------------- hosts
-def render_adapter(text: str, policy: Policy) -> str:
-    if "{{SEMA_POLICY_RULES}}" not in text:
-        return text
-    return text.replace("{{SEMA_POLICY_RULES}}", policy.opencode_rules())
+def render_adapter(
+    text: str,
+    policy: Policy,
+    *,
+    help_text: str = HELP_TEXT,
+    offline_note: str = OFFLINE_NOTE,
+) -> str:
+    """Подставляет в шаблон хоста правила политики и статическую справку."""
+    if "{{SEMA_POLICY_RULES}}" in text:
+        text = text.replace("{{SEMA_POLICY_RULES}}", policy.opencode_rules())
+    if help_text and "{{SEMA_HELP}}" in text:
+        text = text.replace("{{SEMA_HELP}}", help_text.rstrip("\n"))
+    if offline_note and "{{SEMA_OFFLINE}}" in text:
+        text = text.replace("{{SEMA_OFFLINE}}", offline_note.rstrip("\n"))
+    return text
 
 
-def sync_hosts(project: Path, *, policy: Policy | None = None) -> dict:
+def write_adapters(
+    project: Path,
+    *,
+    policy: Policy | None = None,
+    help_text: str = HELP_TEXT,
+    kinds: tuple[str, ...] = ADAPTER_KINDS,
+) -> list[str]:
+    """Записать адаптеры хостов (агенты, команды, скиллы) в проект.
+
+    Скиллы копируются рекурсивно, чтобы рядом с `SKILL.md` можно было держать
+    справочники и скрипты. Возвращает пути, записанные относительно проекта.
+    """
+    project = project.expanduser().resolve()
+    pol = policy or Policy.for_root(project)
+    written: list[str] = []
+    for host, host_dir in HOST_DIRS:
+        for kind in kinds:
+            source_dir = ADAPTERS_DIR / host / kind
+            if not source_dir.exists():
+                continue
+            for item in sorted(source_dir.rglob("*.md")):
+                target = project / host_dir / kind / item.relative_to(source_dir)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                text = render_adapter(read_text(item), pol, help_text=help_text)
+                target.write_text(text, encoding="utf-8", newline="\n")
+                written.append(target.relative_to(project).as_posix())
+    return written
+
+
+def sync_hosts(
+    project: Path,
+    *,
+    policy: Policy | None = None,
+    help_text: str = HELP_TEXT,
+) -> dict:
     """Дописать правила и хуки в конфиги хостов, сохранив остальное."""
     project = project.expanduser().resolve()
     pol = policy or Policy.for_root(project)
     backup_dir = (
         project / ".agents" / "sema" / "backups"
     ) / now_iso().replace(":", "-").replace(" ", "_")
-    result = {"claude": "", "opencode": [], "backup": ""}
+    result = {"claude": "", "opencode": [], "adapters": [], "backup": ""}
 
     # Claude Code: settings.json + PreToolUse.
     settings_path = project / ".claude" / "settings.json"
@@ -484,14 +533,8 @@ def sync_hosts(project: Path, *, policy: Policy | None = None) -> dict:
         shutil.copytree(plugin_src, plugin_dst)
         result["opencode"].append(str(plugin_dst))
 
-    for kind in ("agents", "commands"):
-        source_dir = ADAPTERS_DIR / "opencode" / kind
-        if not source_dir.exists():
-            continue
-        target_dir = project / ".opencode" / kind
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for item in sorted(source_dir.glob("*.md")):
-            text = render_adapter(read_text(item), pol)
-            (target_dir / item.name).write_text(text, encoding="utf-8", newline="\n")
-            result["opencode"].append(str(target_dir / item.name))
+    # Агенты, команды и скиллы обоих хостов: справка встроена, Python не нужен.
+    adapters = write_adapters(project, policy=pol, help_text=help_text)
+    result["adapters"] = adapters
+    result["opencode"] = list(adapters)
     return result
