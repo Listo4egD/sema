@@ -40,6 +40,8 @@ def _copy_steps(steps: list[dict]) -> list[dict]:
 # ------------------------------------------------------------------- storage
 def load_all() -> list[dict]:
     specs = [dict(wf.BUILTIN_SPEC, steps=_copy_steps(wf.BUILTIN_STEPS))]
+    for preset in wf.PRESET_SPECS:
+        specs.append(dict(preset, steps=_copy_steps(preset.get("steps") or [])))
     if WORKFLOWS_DIR.exists():
         for path in sorted(WORKFLOWS_DIR.glob("*.json")):
             if path.name == "active.json":
@@ -69,6 +71,12 @@ def set_active(name: str) -> dict:
     return spec
 
 
+def _prefer_user(specs: list[dict]) -> list[dict]:
+    """Пользовательский воркфлоу важнее пресета с тем же названием."""
+    users = [spec for spec in specs if spec.get("source") == "user"]
+    return users if len(users) == 1 else specs
+
+
 def resolve(name: str) -> dict:
     query = (name or "").strip().lower()
     if not query:
@@ -79,6 +87,7 @@ def resolve(name: str) -> dict:
         if str(spec.get("id", "")).lower() == query
         or str(spec.get("title", "")).lower() == query
     ]
+    exact = _prefer_user(exact)
     if len(exact) == 1:
         return exact[0]
     partial = [
@@ -86,6 +95,7 @@ def resolve(name: str) -> dict:
         if query in str(spec.get("id", "")).lower()
         or query in str(spec.get("title", "")).lower()
     ]
+    partial = _prefer_user(partial)
     if len(partial) == 1:
         return partial[0]
     if not partial:
@@ -282,6 +292,24 @@ def _profile_text(step: dict) -> str:
     elif agent_kind == "security":
         focus = "Ищи уязвимости, утечки секретов, небезопасные зависимости и ошибки доступа."
         read_only = True
+    elif agent_kind == "designer":
+        focus = (
+            "Спроектируй UI/UX: сценарии, экраны и состояния (пусто, загрузка, ошибка, успех), "
+            "компоненты, доступность, адаптивность и компромиссы."
+        )
+        read_only = True
+    elif agent_kind == "architect":
+        focus = (
+            "Спроектируй архитектуру: границы, зависимости, потоки данных, API, хранение, "
+            "отказы, безопасность, миграции и компромиссы."
+        )
+        read_only = True
+    elif agent_kind == "design_review":
+        focus = (
+            "Проверь дизайн или архитектуру на полноту, непротиворечивость, безопасность, "
+            "доступность и реализуемость. Найди пробелы и открытые вопросы."
+        )
+        read_only = True
     elif agent_kind == "analyst":
         focus = "Разбери контекст задачи: затронутые файлы, зависимости, риски и точки изменения."
         read_only = True
@@ -294,6 +322,18 @@ def _profile_text(step: dict) -> str:
         else "- запись только в файлы, необходимые для шага; не трогай `.agents/sema/`;\n"
     )
     safety = "" if read_only else SAFE_DEV_RULES
+    if agent_kind in ("designer", "architect", "design_review"):
+        report_rule = (
+            "## Артефакт\n"
+            "До 60 строк, без воды: решения и обоснование, риски, открытые вопросы. "
+            "Не пересказывай задачу.\n"
+        )
+    else:
+        report_rule = (
+            "## Отчёт\n"
+            "Не более 10 строк: что сделано, изменённые файлы, находки с `файл:строка`, "
+            "серьёзность и что исправить. Если проблем нет — напиши `чисто`.\n"
+        )
     return (
         f"# Роль: {title}\n\n"
         f"Ты — субагент SEMA «{title}». {focus}\n\n"
@@ -308,9 +348,7 @@ def _profile_text(step: dict) -> str:
         "- не запускай линтеры и тесты — это делает ядро;\n"
         "- не меняй `task.json`, `state.json`, `acceptance.md`.\n\n"
         f"{safety}"
-        "## Отчёт\n"
-        "Не более 10 строк: что сделано, изменённые файлы, находки с `файл:строка`, "
-        "серьёзность и что исправить. Если проблем нет — напиши `чисто`.\n"
+        f"{report_rule}"
     )
 
 

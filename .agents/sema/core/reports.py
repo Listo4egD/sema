@@ -40,6 +40,10 @@ def test_report(task: Task, attempt: int, body: str) -> Path:
     return write_report(task, f"tests-{attempt}.md", f"Тесты — попытка {attempt}", body)
 
 
+def artifact(task: Task, name: str, title: str, body: str) -> Path:
+    return write_report(task, f"{name}.md", title, body)
+
+
 def summary(task: Task) -> str:
     """Короткая сводка для пользователя (не грузится в контекст целиком)."""
     state = task.state

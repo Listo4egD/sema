@@ -33,6 +33,20 @@ class HelpTest(SemaCLITestCase):
 
 
 class InitTest(SemaCLITestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # Установленная копия может уже содержать экспертизу проекта.
+        # Для проверки init нужна чистая база.
+        for rel in (
+            "project.md",
+            "programming/php.md",
+            "testing/php.md",
+            "programming/godot.md",
+        ):
+            path = self.root / "expertise" / rel
+            if path.exists():
+                path.unlink()
+
     def _php_project(self) -> None:
         target = self.target
         for name in ("app", "routes", "tests/Feature", "database/migrations", "public"):

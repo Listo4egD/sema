@@ -23,6 +23,9 @@ class EdgeCaseTest(SemaCLITestCase):
         self.assertEqual(result.returncode, 4)
         self.assertIn("Несколько активных задач", result.stdout)
 
+        self.cli("criteria", "set", first, "--text", "готово")
+        self.cli("criteria", "freeze", first)
+        self.cli("parallel", "start", first, "--mode", "sequential")
         explicit = self.cli("next", first, expect=0)
         self.assertIn(f"Задача: {first}", explicit.stdout)
 

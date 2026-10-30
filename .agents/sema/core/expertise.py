@@ -277,6 +277,7 @@ def slice_context(
     stack: str = "",
     tags: list[str] | None = None,
     extra_domains: list[str] | None = None,
+    max_lines: int | None = None,
 ) -> tuple[Path, str]:
     cfg = load_config()
     extra = [item for item in (extra_domains or []) if item]
@@ -290,7 +291,7 @@ def slice_context(
         extra_domains=extra,
     )
     probe = tokens(" ".join([title or "", task_text or ""]))
-    max_lines = int(cfg.get("context_lines_max", 80))
+    limit = int(max_lines or cfg.get("context_lines_max", 80))
 
     lines: list[str] = [
         f"# Контекст воркера — попытка {attempt}",
@@ -299,6 +300,32 @@ def slice_context(
         f"Домен / стек: {domain} / {stack or '—'}",
         "",
     ]
+
+    # Артефакты проектирования идут первыми: реализатор должен увидеть решение
+    # дизайнера и проверку, даже если бюджет контекста небольшой.
+    artifacts = (
+        ("architecture.md", "Архитектура", 45),
+        ("design.md", "Дизайн", 45),
+        ("design-review.md", "Проверка дизайна", 25),
+        ("threat-model.md", "Модель угроз", 35),
+        ("security-review.md", "Проверка безопасности", 25),
+    )
+    present: list[tuple[str, list[str], int]] = []
+    for name, title, cap in artifacts:
+        path = RUNS_DIR / task_id / "reports" / name
+        if not path.exists():
+            continue
+        body_lines = read_text(path).strip().splitlines()
+        if body_lines:
+            present.append((title, body_lines, cap))
+    if present:
+        budget = max(20, int(limit * 0.6))
+        per_artifact = max(10, budget // len(present))
+        for title, body_lines, cap in present:
+            lines.append(f"## Артефакт: {title}")
+            lines.extend(body_lines[: min(cap, per_artifact)])
+            lines.append("")
+
     for row in rows:
         path = EXPERTISE_DIR / row["file"]
         rules = parse_rules(read_text(path))
@@ -323,10 +350,9 @@ def slice_context(
         lines.extend(f"- {item}" for item in selected[:30])
         lines.append("")
 
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
+    if len(lines) > limit:
+        lines = lines[:limit]
         lines.append("… контекст обрезан по лимиту строк")
-
     body = "\n".join(lines).rstrip() + "\n"
     target = RUNS_DIR / task_id / "context" / f"attempt-{attempt}.md"
     write_text(target, body)

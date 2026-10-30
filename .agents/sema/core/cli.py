@@ -12,6 +12,7 @@ import parallel as parallel_mod
 import policy as policy_mod
 import registry as registry_mod
 import reports
+import routing
 import snapshots
 import toolchain
 import workflow as workflow_mod
@@ -270,11 +271,16 @@ def cmd_new(args) -> int:
     tests = parse_yes_no(args.tests)
     if not args.target:
         raise SemaError("Укажи целевой проект: --target <путь>")
-    spec = (
-        workflow_mod.resolve(args.workflow)
-        if getattr(args, "workflow", None)
-        else workflow_mod.active()
-    )
+    auto = bool(getattr(args, "auto", False))
+    decision = routing.classify(args.title, stack=args.stack or "") if auto else None
+    if decision is not None:
+        spec = workflow_mod.resolve(decision["preset"])
+    else:
+        spec = (
+            workflow_mod.resolve(args.workflow)
+            if getattr(args, "workflow", None)
+            else workflow_mod.active()
+        )
     created = workflow_mod.ensure_agents(spec, project=project_root())
     task = new_task(
         args.title,
@@ -286,9 +292,22 @@ def cmd_new(args) -> int:
         sandbox=args.sandbox,
         task_id=args.task_id,
         workflow=spec,
+        route=decision,
+        max_attempts=(decision or {}).get("max_attempts"),
+        context_lines=(decision or {}).get("context_lines"),
     )
     say(task.anchor())
     say(f"Воркфлоу: {spec.get('title')} ({spec.get('id')})")
+    if decision is not None:
+        say(routing.describe(decision))
+        steps = " → ".join(
+            str(step.get("title") or step.get("id")) for step in spec.get("steps") or []
+        )
+        say(f"Шаги: {steps}")
+        say(
+            f"Бюджет: попыток {decision['max_attempts']}, "
+            f"строк контекста {decision['context_lines']}"
+        )
     for item in created:
         say(f"Добавлены файлы шага: {item}")
     say()
@@ -429,6 +448,7 @@ def cmd_slice(args) -> int:
         stack=args.stack if args.stack is not None else (task.state.get("stack") or ""),
         tags=[item.strip() for item in (args.tags or "").split(",") if item.strip()],
         extra_domains=[item.strip() for item in (args.extra_domains or "").split(",") if item.strip()],
+        max_lines=task.state.get("context_lines"),
     )
     say(f"Контекст: {path}")
     say("")
@@ -851,6 +871,18 @@ def cmd_report(args) -> int:
         path = reports.findings(task, body)
         say(f"Находки записаны: {path}")
         return OK
+    artifacts = {
+        "design": ("design", "Дизайн"),
+        "design-review": ("design-review", "Проверка дизайна"),
+        "architecture": ("architecture", "Архитектура"),
+        "threat-model": ("threat-model", "Модель угроз"),
+        "security-review": ("security-review", "Проверка безопасности"),
+    }
+    if args.section in artifacts:
+        name, title = artifacts[args.section]
+        path = reports.artifact(task, name, title, body)
+        say(f"Артефакт записан: {path}")
+        return OK
     task.add_note(body.strip())
     say("Заметка добавлена.")
     return OK
@@ -930,7 +962,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tests", default=None, help="yes|no")
     p.add_argument("--design", default="none", help="none|manual|auto")
     p.add_argument("--sandbox", default=None, help="auto|docker|subprocess")
-    p.add_argument("--workflow", default=None, help="название или ИД воркфлоу")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--auto", action="store_true", help="выбрать маршрут по признакам задачи")
+    group.add_argument("--workflow", default=None, help="название или ИД воркфлоу")
     p.add_argument("--id", dest="task_id", default=None)
     p.set_defaults(handler=cmd_new)
 
@@ -1037,7 +1071,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("report", help="отчёты и находки")
     p.add_argument("action", choices=["show", "add"])
     p.add_argument("id", nargs="?")
-    p.add_argument("--section", choices=["audit", "findings", "notes"], default="notes")
+    p.add_argument(
+        "--section",
+        choices=[
+            "audit", "findings", "notes", "design", "design-review",
+            "architecture", "threat-model", "security-review",
+        ],
+        default="notes",
+    )
     p.add_argument("--verdict", default=None, help="ok|fail (для аудита)")
     p.add_argument("--file", default="-")
     p.add_argument("--text", default=None)

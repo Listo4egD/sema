@@ -213,12 +213,9 @@ class Task:
         body = path.read_text(encoding="utf-8")
         digest = sha256_text(body)
         self.state["acceptance_hash"] = f"sha256:{digest}"
-        current = self.current_step
-        if current.get("kind") == "orchestrator" and current.get("phase") in wf.HEAD_PHASES:
-            # Критерии утверждены — входим сразу в первого воркера.
-            self.advance(wf.first_worker(self.steps), note="критерии заморожены", force=True)
-        else:
-            self.advance(note="критерии заморожены")
+        # Дальше идёт следующий шаг: дизайн/архитектура, если они есть в маршруте,
+        # иначе первый воркер. Пропускать проектирование нельзя.
+        self.advance(note="критерии заморожены")
         return digest
 
     def finish(self, ok: bool) -> None:
@@ -252,6 +249,13 @@ class Task:
         workflow = s.get("workflow") or {}
         if workflow.get("title"):
             lines.append(f"- Воркфлоу: {workflow.get('title')} (`{workflow.get('id')}`)")
+        route = s.get("route") or {}
+        if route.get("preset"):
+            reasons = "; ".join(route.get("reasons") or [])
+            lines.append(
+                f"- Маршрут: {route.get('title', '')} (`{route['preset']}`)"
+                + (f" — {reasons}" if reasons else "")
+            )
         lines.append(
             "- Флаги: тесты: {tests} · дизайн: {design} · песочница: {sandbox}".format(
                 tests="да" if tests_on else ("нет" if flags.get("tests") is False else "не выяснено"),
@@ -453,6 +457,18 @@ def next_action(state: dict) -> dict:
                 "needs_user": False,
             }
         agent = step.get("agent") or f"sema-{stage}"
+        section = step.get("report_section")
+        if section:
+            return {
+                "stage": stage,
+                "action": (
+                    f"Запусти субагента `{agent}`: {title}. Только чтение, без правок. "
+                    "Сохрани его результат как артефакт задачи."
+                ),
+                "command": f"{cli} report add {task_id} --section {section} --file -",
+                "hint": f"после артефакта: {cli} advance {task_id}",
+                "needs_user": False,
+            }
         return {
             "stage": stage,
             "action": f"Запусти субагента `{agent}`: {title}. Только чтение, без правок.",
@@ -513,6 +529,9 @@ def new_task(
     sandbox: str | None = None,
     task_id: str | None = None,
     workflow: dict | None = None,
+    route: dict | None = None,
+    max_attempts: int | None = None,
+    context_lines: int | None = None,
 ) -> Task:
     cfg = load_config()
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -542,6 +561,7 @@ def new_task(
             "tests": tests,
             "design": design,
             "workflow": {"id": spec.get("id"), "title": spec.get("title")},
+            "route": route or None,
         },
     )
     write_json(
@@ -560,11 +580,13 @@ def new_task(
                 "sandbox": sandbox or cfg.get("sandbox", {}).get("mode", "auto"),
             },
             "workflow": spec,
+            "route": route or None,
             "execution": {"mode": "sequential", "decided": False, "plan": None},
             "stage": first_stage,
             "status": "active",
             "attempt": 0,
-            "max_attempts": int(cfg.get("max_attempts", 3)),
+            "max_attempts": int(max_attempts or cfg.get("max_attempts", 3)),
+            "context_lines": int(context_lines or cfg.get("context_lines_max", 80)),
             "agent": None,
             "acceptance_hash": None,
             "notes": [],
