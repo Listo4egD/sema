@@ -24,6 +24,8 @@ class InstallTest(SemaCLITestCase):
         app = self.app()
         out = self.cli("install", app, expect=0)
         self.assertIn("Установлено", out.stdout)
+        self.assertIn("/sema init", out.stdout)
+        self.assertNotIn("core/cli.py", out.stdout)
 
         installed = app / ".agents" / "sema"
         self.assertTrue((installed / "core" / "cli.py").exists())

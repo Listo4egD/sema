@@ -182,12 +182,12 @@ def cmd_install(args) -> int:
     say("  5. коммитит изменения в собственный git системы")
     say(f"     ({info['root']}\\.git), а не в git проекта.")
     say("")
-    say("То же самое из терминала (без --apply только показывает предложение):")
-    say(f"  cd \"{info['project']}\"")
-    say(f"  python .agents/sema/core/cli.py init \"{info['project']}\" --apply")
+    say("Дальше работайте только из OpenCode 2 или Claude Code: команды ядра")
+    say("запускаются автоматически, вручную Python вызывать не нужно.")
     say("")
-    say("Свои исключения можно добавить сразу: в /sema init их спросят отдельно")
-    say("или укажите вручную — --exclude private/,data/dumps/")
+    say("Справка и список команд:  /sema help")
+    say("Свои исключения: добавьте при init (--exclude private/,data/dumps/)")
+    say("или позже: /sema policy add private/")
     return OK
 
 
@@ -221,14 +221,13 @@ def cmd_init(args) -> int:
         say("Дополнительно исключить: " + ", ".join(extra))
     else:
         say(
-            "Свои исключения не заданы. Добавить: init --exclude <путь> "
-            "(или policy add <путь>)"
+            "Свои исключения не заданы. Их можно добавить при подтверждении: "
+            "/sema init --exclude <путь> (или /sema policy add <путь>)."
         )
 
     if not args.apply:
         say("")
-        say("Ничего не изменено. Применить:")
-        say(f"  python .agents/sema/core/cli.py init \"{target}\" --apply")
+        say("Ничего не изменено. Подтвердите — применю изменения.")
         return OK
 
     if normalized:
@@ -295,8 +294,7 @@ def cmd_new(args) -> int:
     print_action(task)
     if not (SEMA_ROOT / "expertise" / "project.md").exists():
         say("")
-        say("Совет: профиль проекта ещё не создан. Запусти анализ:")
-        say(f"  python .agents/sema/core/cli.py init \"{task.state.get('target')}\"")
+        say("Совет: профиль проекта ещё не создан. Запусти анализ: /sema init")
     return OK
 
 
@@ -495,8 +493,7 @@ def cmd_lint(args) -> int:
         say("Ошибка окружения. Нужно решение пользователя.")
         say(f"Отчёт: {task.report(f'lint-{attempt}.md')}")
         return INFRA
-    say("Линтер не пройден. Нужен патч:")
-    say(f"  python .agents/sema/core/cli.py retry {task.id} --file - --reason \"линтер: <кратко>\"")
+    say("Линтер не пройден. Нужен патч из отчёта — подготовь его и повтори попытку.")
     say(f"Отчёт: {task.report(f'lint-{attempt}.md')}")
     return FAIL
 
@@ -532,8 +529,7 @@ def cmd_test(args) -> int:
         say("Ошибка окружения. Нужно решение пользователя.")
         say(f"Отчёт: {task.report(f'tests-{attempt}.md')}")
         return INFRA
-    say("Тесты не пройдены. Нужен патч:")
-    say(f"  python .agents/sema/core/cli.py retry {task.id} --file - --reason \"тесты: <кратко>\"")
+    say("Тесты не пройдены. Нужен патч из отчёта — подготовь его и повтори попытку.")
     say(f"Отчёт: {task.report(f'tests-{attempt}.md')}")
     return FAIL
 

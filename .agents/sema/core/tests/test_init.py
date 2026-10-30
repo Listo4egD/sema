@@ -13,14 +13,23 @@ from helpers import SemaCLITestCase  # noqa: E402
 class HelpTest(SemaCLITestCase):
     def test_help_lists_commands(self) -> None:
         out = self.cli("help").stdout
-        for command in ("new", "status", "next", "lint", "init", "knowledge", "rollback"):
+        for command in ("new", "status", "continue", "lint", "init", "knowledge", "rollback"):
             self.assertIn(command, out)
         self.assertIn("Задачи", out)
         self.assertIn("Проект", out)
+        self.assertIn("/sema", out)
 
     def test_double_dash_help(self) -> None:
         out = self.cli("--help").stdout
-        self.assertIn("Использование", out)
+        self.assertIn("Всё делается из OpenCode 2", out)
+        self.assertIn("/sema <запрос>", out)
+
+    def test_help_is_host_facing(self) -> None:
+        out = self.cli("help").stdout
+        self.assertIn("/sema", out)
+        self.assertIn("/sema policy add", out)
+        self.assertNotIn("python .agents/sema/core/cli.py", out)
+        self.assertNotIn("sema.cmd", out)
 
 
 class InitTest(SemaCLITestCase):
