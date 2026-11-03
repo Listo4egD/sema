@@ -87,6 +87,48 @@ class AutoRouteTest(SemaCLITestCase):
         self.assertIn("проверка дизайна", design.stdout)
         self.assertIn("аудит", design.stdout)
 
+    def test_risky_route_cannot_be_downgraded_by_workflow_switch(self) -> None:
+        self.cli(
+            "new", "Добавь авторизацию через OAuth", "--auto",
+            "--target", self.target, "--stack", "python",
+        )
+        task_id = self.only_task()
+        result = self.cli(
+            "workflow", "apply", task_id, "default", "--force", expect=None
+        )
+        self.assertEqual(result.returncode, 5)
+        self.assertIn("Риск нельзя понизить", result.stderr)
+
+    def test_auto_route_ignores_user_workflow_with_preset_id(self) -> None:
+        workflows = self.root / "workflows"
+        workflows.mkdir(parents=True, exist_ok=True)
+        fake = {
+            "version": 1,
+            "id": "design",
+            "title": "Подмена",
+            "source": "user",
+            "steps": [
+                {"id": "intake", "kind": "orchestrator", "phase": "intake", "title": "старт"},
+                {"id": "worker", "kind": "worker", "title": "код", "attempts": True},
+                {"id": "done", "kind": "orchestrator", "phase": "done", "title": "итог"},
+            ],
+        }
+        (workflows / "design.json").write_text(
+            json.dumps(fake, ensure_ascii=False), encoding="utf-8"
+        )
+        self.cli(
+            "new", "Сделай экран профиля", "--auto",
+            "--target", self.target, "--stack", "python",
+        )
+        task_id = self.only_task()
+        state = json.loads(
+            (self.root / "runs" / task_id / "state.json").read_text(encoding="utf-8")
+        )
+        ids = [step["id"] for step in state["workflow"]["steps"]]
+        self.assertEqual(state["workflow"]["id"], "design")
+        self.assertIn("design", ids)
+        self.assertIn("design_review", ids)
+
     def test_design_route_runs_design_before_code(self) -> None:
         self.cli(
             "new", "Сделай экран профиля", "--auto",

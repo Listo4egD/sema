@@ -23,12 +23,25 @@ class WorkflowTest(SemaCLITestCase):
         self.create()
         spec = json.loads((self.root / "workflows" / "fast.json").read_text(encoding="utf-8"))
         ids = [step["id"] for step in spec["steps"]]
-        self.assertEqual(ids[0], "intake")
+        self.assertEqual(ids[:2], ["intake", "criteria"])
         self.assertEqual(ids[-1], "done")
         self.assertIn("report", ids)
         self.assertIn("audit", ids)
+        workers = [
+            step for step in spec["steps"]
+            if step.get("kind") == "worker" and step.get("attempts")
+        ]
+        self.assertEqual(len(workers), 1)
         kinds = {step["kind"] for step in spec["steps"]}
         self.assertTrue({"orchestrator", "worker", "check", "review"} <= kinds)
+
+    def test_reserved_route_id_rejected(self) -> None:
+        result = self.cli(
+            "workflow", "set", "--name", "Подмена", "--id", "design",
+            "--text", "код -> тесты", expect=None,
+        )
+        self.assertEqual(result.returncode, 5)
+        self.assertIn("зарезервирован", result.stderr)
 
     def test_create_generates_agents_for_custom_steps(self) -> None:
         self.create()

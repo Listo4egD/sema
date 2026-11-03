@@ -59,6 +59,8 @@ CLI и Python запускаются системой автоматически
   /sema parallel start <ид> --mode ...    sequential (по умолчанию) или parallel
   /sema parallel status|ready <ид>        состояние и готовые к запуску шаги
 
+  ИД маршрутов default/tiny/feature/design/app/risky зарезервированы.
+
   Артефакты дизайна и архитектуры лежат в `runs/<ид>/reports/` и автоматически
   попадают в контекст реализатора при `slice`.
 

@@ -274,7 +274,7 @@ def cmd_new(args) -> int:
     auto = bool(getattr(args, "auto", False))
     decision = routing.classify(args.title, stack=args.stack or "") if auto else None
     if decision is not None:
-        spec = workflow_mod.resolve(decision["preset"])
+        spec = workflow_mod.preset(decision["preset"])
     else:
         spec = (
             workflow_mod.resolve(args.workflow)
@@ -904,7 +904,7 @@ def cmd_doctor(args) -> int:
     say(f"Корень SEMA: {SEMA_ROOT}")
     say(f"Корень проекта: {SEMA_ROOT.parent.parent}")
     cfg = load_config()
-    say(f"Максимум попыток: {cfg.get('max_attempts')}")
+    say(f"Максимум попыток: {cfg.get('max_attempts')} по умолчанию · маршруты 2–5")
     say(f"Git: {'есть' if snapshots.git_available() else 'НЕТ'}")
     say(f"Docker: {'готов' if toolchain.docker_ready() else 'нет/не запущен'}")
     pol = policy_mod.Policy.for_root(project_root())

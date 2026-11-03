@@ -13,6 +13,10 @@ from state import SemaError
 WORKFLOWS_DIR = SEMA_ROOT / "workflows"
 ACTIVE_PATH = WORKFLOWS_DIR / "active.json"
 
+# ИД маршрутов зарезервированы: пользовательский воркфлоу не должен
+# подменять пресет и обходить его обязательные проверки.
+RESERVED_IDS = {"default", "tiny", "feature", "design", "app", "risky"}
+
 KNOWN_AGENTS = {
     "sema-mentor",
     "sema-worker",
@@ -22,7 +26,7 @@ KNOWN_AGENTS = {
 }
 
 _HEAD_TITLES = {
-    "уточнение", "уточни", "план", "критери", "приёмк", "приемк",
+    "уточнение", "уточни",
 }
 _TAIL_TITLES = {
     "отчёт", "отчет", "итог", "аудит", "знани", "заверш",
@@ -51,6 +55,14 @@ def load_all() -> list[dict]:
                 data.setdefault("source", "user")
                 specs.append(data)
     return specs
+
+
+def preset(name: str) -> dict:
+    """Вернуть системный маршрут по ИД, минуя пользовательские воркфлоу."""
+    for spec in wf.PRESET_SPECS:
+        if str(spec.get("id")) == str(name):
+            return dict(spec, steps=_copy_steps(spec.get("steps") or []))
+    raise SemaError(f"Маршрут не найден: {name}")
 
 
 def active() -> dict:
@@ -108,6 +120,11 @@ def resolve(name: str) -> dict:
 def save(spec: dict, *, force: bool = False) -> Path:
     spec = wf.normalize_spec(spec)
     spec.setdefault("source", "user")
+    if str(spec.get("id")) in RESERVED_IDS:
+        raise SemaError(
+            f"Идентификатор «{spec.get('id')}» зарезервирован за системным маршрутом. "
+            "Выбери другое имя или ИД."
+        )
     spec["created"] = spec.get("created") or today()
     errors = validate(spec)
     if errors:
@@ -248,7 +265,9 @@ def from_text(text: str, *, name: str = "", workflow_id: str = "") -> dict:
     if not steps:
         raise SemaError("В описании нет ни одного шага, кроме системных")
 
-    head = _copy_steps(wf.BUILTIN_STEPS[:3])
+    head = _copy_steps(
+        [step for step in wf.BUILTIN_STEPS if step.get("phase") in wf.HEAD_PHASES]
+    )
     tail_phases = {"report", "audit", "knowledge", "done"}
     tail = [
         dict(step) for step in wf.BUILTIN_STEPS
@@ -424,9 +443,23 @@ def ensure_agents(spec: dict, *, project: Path | None = None) -> list[str]:
 
 
 # ------------------------------------------------------------------- switch
+def _has_security_step(steps: list[dict]) -> bool:
+    return any(
+        step.get("agent_kind") == "security"
+        or step.get("id") in ("security_design", "security_review")
+        for step in steps
+    )
+
+
 def switch_task(task, name: str, *, force: bool = False) -> dict:
     spec = resolve(name)
     steps = spec.get("steps") or []
+    route = task.state.get("route") or {}
+    if route.get("preset") == "risky" and not _has_security_step(steps):
+        raise SemaError(
+            "Риск нельзя понизить: в выбранном воркфлоу нет шага безопасности. "
+            "Оставь маршрут risky или добавь шаг безопасности."
+        )
     current = task.state.get("stage", "intake")
     head_ids = {
         str(step["id"]) for step in steps
@@ -435,7 +468,7 @@ def switch_task(task, name: str, *, force: bool = False) -> dict:
     if current not in head_ids and not force:
         raise SemaError(
             "Воркфлоу можно менять только до первого рабочего шага "
-            "(intake/plan/criteria). Для принудительной смены: --force"
+            "(intake/criteria). Для принудительной смены: --force"
         )
     task.state["workflow"] = spec
     if current not in {str(step["id"]) for step in steps}:
