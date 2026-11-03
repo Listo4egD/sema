@@ -85,6 +85,7 @@ class InstallTest(SemaCLITestCase):
         self.assertIn("sema.cmd", mentor)
 
         for relative in (
+            ".opencode/commands/sema.md",
             ".opencode/skills/sema/SKILL.md",
             ".claude/commands/sema.md",
         ):
