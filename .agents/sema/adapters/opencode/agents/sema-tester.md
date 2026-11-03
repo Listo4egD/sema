@@ -2,6 +2,9 @@
 description: SEMA-тестер — пишет тесты по критериям приёмки, не запускает их
 mode: subagent
 permissions:
+  - action: edit
+    resource: "*"
+    effect: allow
   - action: shell
     resource: "*"
     effect: deny

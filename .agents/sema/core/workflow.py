@@ -374,7 +374,8 @@ def _profile_text(step: dict) -> str:
 def _opencode_agent(step: dict, profile: str, policy: policy_mod.Policy) -> str:
     title = step.get("title") or step.get("id")
     rules = policy.opencode_rules()
-    edit_effect = "allow" if step.get("kind") == "custom" else "deny"
+    write_kind = step.get("kind") in ("worker", "custom")
+    edit_effect = "allow" if write_kind else "deny"
     mode = "SEMA-{0} — шаг воркфлоу".format(title)
     return (
         "---\n"
@@ -396,7 +397,11 @@ def _opencode_agent(step: dict, profile: str, policy: policy_mod.Policy) -> str:
 
 def _claude_agent(step: dict, profile: str) -> str:
     title = step.get("title") or step.get("id")
-    tools = "Read, Grep, Glob, Edit, Write" if step.get("kind") == "custom" else "Read, Grep, Glob"
+    tools = (
+        "Read, Grep, Glob, Edit, Write"
+        if step.get("kind") in ("worker", "custom")
+        else "Read, Grep, Glob"
+    )
     return (
         "---\n"
         f"description: SEMA-{title} — шаг воркфлоу\n"

@@ -58,6 +58,40 @@ class InstallTest(SemaCLITestCase):
         self.assertIn('"*.env"', text)
         self.assertIn("external_directory", text)
 
+    def test_worker_and_tester_can_edit_project_files(self) -> None:
+        app = self.app()
+        self.cli("install", app, expect=0)
+        for name in ("sema-worker.md", "sema-tester.md"):
+            text = (app / ".opencode" / "agents" / name).read_text(encoding="utf-8")
+            header = text.split("---", 2)[1]
+            self.assertIn("- action: edit", header, name)
+            self.assertIn('resource: "*"', header, name)
+            self.assertIn("effect: allow", header, name)
+
+        auditor = (app / ".opencode" / "agents" / "sema-auditor.md").read_text(encoding="utf-8")
+        self.assertIn("effect: deny", auditor.split("---", 2)[1])
+        mentor = (app / ".opencode" / "agents" / "sema-mentor.md").read_text(encoding="utf-8")
+        self.assertIn("effect: deny", mentor.split("---", 2)[1])
+
+    def test_mentor_is_read_only_and_delegates_file_writes(self) -> None:
+        app = self.app()
+        self.cli("install", app, expect=0)
+        mentor = (app / ".opencode" / "agents" / "sema-mentor.md").read_text(encoding="utf-8")
+        header = mentor.split("---", 2)[1]
+        edit_block = header.split("- action: edit", 1)[1].split("- action:", 1)[0]
+        self.assertIn("effect: deny", edit_block)
+        self.assertIn("## Запись файлов", mentor)
+        self.assertIn("делегируй", mentor)
+        self.assertIn("sema.cmd", mentor)
+
+        for relative in (
+            ".opencode/skills/sema/SKILL.md",
+            ".claude/commands/sema.md",
+        ):
+            text = (app / relative).read_text(encoding="utf-8")
+            self.assertIn("делегируй", text, relative)
+            self.assertIn("Отказ", text, relative)
+
     def test_install_adds_skills_and_embeds_help_without_python(self) -> None:
         app = self.app()
         self.cli("install", app, expect=0)

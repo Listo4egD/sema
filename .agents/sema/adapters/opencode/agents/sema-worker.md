@@ -2,6 +2,9 @@
 description: SEMA-воркер — вносит изменения в код целевого проекта по задаче и контексту
 mode: subagent
 permissions:
+  - action: edit
+    resource: "*"
+    effect: allow
   - action: shell
     resource: "*"
     effect: deny

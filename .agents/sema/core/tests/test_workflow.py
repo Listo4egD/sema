@@ -49,6 +49,22 @@ class WorkflowTest(SemaCLITestCase):
         self.assertIn("только чтение", text)
         self.assertTrue((self.tmp / ".claude" / "agents" / "sema-analiz.md").exists())
 
+    def test_generated_custom_agent_can_edit_but_reviewer_cannot(self) -> None:
+        self.create(text="анализ -> правка кода -> миграция данных")
+        custom = (
+            self.tmp / ".opencode" / "agents" / "sema-migracija-dannyh.md"
+        ).read_text(encoding="utf-8")
+        custom_header = custom.split("---", 2)[1]
+        self.assertIn("- action: edit", custom_header)
+        self.assertIn("effect: allow", custom_header)
+
+        reviewer = (
+            self.tmp / ".opencode" / "agents" / "sema-analiz.md"
+        ).read_text(encoding="utf-8")
+        reviewer_header = reviewer.split("---", 2)[1]
+        self.assertIn("- action: edit", reviewer_header)
+        self.assertIn("effect: deny", reviewer_header)
+
     def test_use_and_new_with_workflow(self) -> None:
         self.create()
         self.cli("workflow", "use", "Быстрый", expect=0)
