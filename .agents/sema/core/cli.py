@@ -787,6 +787,38 @@ def cmd_knowledge(args) -> int:
                 say(f"  {problem}")
             return FAIL
         say("Файлы экспертизы корректны.")
+        for row in expertise.usage_rows():
+            level = max(row["rules_pct"], row["bytes_pct"])
+            if level >= expertise.WARN_PCT:
+                say(
+                    f"  Внимание: {row['file']} заполнен на {level}% "
+                    f"(правил {row['rules']}, байт {row['bytes']}). "
+                    "Уплотни: knowledge compact --target <файл>."
+                )
+        return OK
+
+    if args.action == "compact":
+        target = (args.target or "").replace("\\", "/").strip("/")
+        if not target:
+            raise SemaError("Укажи --target <путь внутри expertise/>")
+        path = expertise.resolve_file(target)
+        if not path.exists():
+            raise SemaError(f"Файл экспертизы не найден: {target}")
+        original = read_text(path)
+        text, archived = expertise.fit_limits(original, force=True)
+        if not archived:
+            say(f"Уплотнение не нужно: {target} в пределах лимитов.")
+            return OK
+        if args.dry_run:
+            say(f"Будет вытеснено в архив правил: {len(archived)}.")
+            say("")
+            say(text)
+            return OK
+        write_text(path, text)
+        archive = expertise.append_archive(target, archived)
+        snapshots.git_commit(f"knowledge: compact {target}")
+        say(f"Уплотнено: {target} · в архив ушло правил: {len(archived)}")
+        say(f"Архив: {archive.relative_to(SEMA_ROOT).as_posix()}")
         return OK
 
     task = pick_task(args)
@@ -807,6 +839,8 @@ def cmd_knowledge(args) -> int:
     verb = "Проверено (dry-run)" if args.dry_run else "Слито"
     say(f"{verb}: {result['rel_path']}")
     say(f"Добавлено: {result['added']} · обновлено: {result['updated']} · байт: {result['bytes']}")
+    if result["archived"]:
+        say(f"В архив ушло правил: {result['archived']} → {result['archive']}")
     if args.dry_run:
         say("")
         say(result["text"])
@@ -920,6 +954,14 @@ def cmd_doctor(args) -> int:
     )
     problems = expertise.validate_all()
     say(f"Экспертиза: {'ок' if not problems else f'{len(problems)} проблем'}")
+    usage = expertise.usage_rows()
+    if usage:
+        top = usage[0]
+        level = max(top["rules_pct"], top["bytes_pct"])
+        say(
+            f"  Полнее всех: {top['file']} — {level}% лимита "
+            f"(правил {top['rules']}, байт {top['bytes']})"
+        )
     for problem in problems:
         say(f"  {problem}")
     return OK
@@ -1048,8 +1090,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--new-id", dest="new_id", default=None)
     p.set_defaults(handler=cmd_fork, cmd_hint="fork")
 
-    p = sub.add_parser("knowledge", help="экспертиза: слияние и проверка")
-    p.add_argument("action", choices=["merge", "check"])
+    p = sub.add_parser("knowledge", help="экспертиза: слияние, проверка и уплотнение")
+    p.add_argument("action", choices=["merge", "check", "compact"])
     p.add_argument("id", nargs="?")
     p.add_argument("--file", default="-")
     p.add_argument("--text", default=None)

@@ -106,6 +106,25 @@ class EdgeCaseTest(SemaCLITestCase):
         index = (self.root / "expertise" / "index.md").read_text(encoding="utf-8")
         self.assertIn("programming/go.md", index)
 
+    def test_knowledge_compact_moves_overflow_to_archive(self) -> None:
+        path = self.root / "expertise" / "programming" / "huge.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rules = "".join(f"* Правило {index}: конкретное действие номер {index}.\n" for index in range(125))
+        path.write_text(
+            "# Экспертиза: huge\n\n## 👍 Практики\n" + rules + "\n## 👎 Анти-паттерны\n",
+            encoding="utf-8",
+        )
+
+        result = self.cli("knowledge", "compact", "--target", "programming/huge.md")
+
+        self.assertIn("в архив", result.stdout)
+        text = path.read_text(encoding="utf-8")
+        self.assertLessEqual(len([line for line in text.splitlines() if line.startswith("* ")]), 102)
+        archive = self.root / "expertise" / ".archive" / "programming" / "huge.md"
+        self.assertTrue(archive.exists(), result.stdout)
+        self.assertIn("Правило", archive.read_text(encoding="utf-8"))
+        self.cli("knowledge", "check")
+
 
 if __name__ == "__main__":
     import unittest

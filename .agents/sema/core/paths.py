@@ -22,6 +22,9 @@ SEMA_ROOT: Path = (
 
 CORE_DIR = SEMA_ROOT / "core"
 EXPERTISE_DIR = SEMA_ROOT / "expertise"
+# Архив правил, вытесненных из активных файлов по лимиту. В контекст не попадает,
+# но остаётся в репозитории системы, чтобы знание не терялось.
+ARCHIVE_DIR = EXPERTISE_DIR / ".archive"
 AGENTS_DIR = SEMA_ROOT / "agents"
 PROFILES_DIR = AGENTS_DIR / "profiles"
 RUNS_DIR = SEMA_ROOT / "runs"

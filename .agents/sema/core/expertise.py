@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from paths import (
+    ARCHIVE_DIR,
     EXPERTISE_DIR,
     INDEX_PATH,
     RUNS_DIR,
@@ -18,6 +19,11 @@ from state import SemaError
 
 PRACTICES = "## 👍"
 ANTI = "## 👎"
+
+# Доля лимита, до которой уплотняется файл: запас нужен, чтобы следующее
+# слияние не упиралось в потолок сразу же.
+KEEP_RATIO = 0.85
+WARN_PCT = 90
 
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9_]+")
 _PROV_RE = re.compile(r"\s*`←[^`]*`\s*$")
@@ -266,6 +272,176 @@ def validate_text(text: str, cfg: dict | None = None) -> list[str]:
     return errors
 
 
+# --------------------------------------------------- уплотнение и архив правил
+def _rule_date(item: str) -> str:
+    found = re.search(r"\d{4}-\d{2}-\d{2}", item)
+    return found.group(0) if found else "0000-00-00"
+
+
+def _is_seed(item: str) -> bool:
+    """Базовые правила шаблона и init: вытесняются последними."""
+    provenance = split_provenance(item)[1].lower()
+    return "seed" in provenance or "init" in provenance
+
+
+def _rule_holders(lines: list[str]) -> list[dict]:
+    """Собрать правила файла вместе с номерами строк и признаками ценности."""
+    holders: list[dict] = []
+    current = ""
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith(PRACTICES):
+            current = "practices"
+            continue
+        if stripped.startswith(ANTI):
+            current = "anti"
+            continue
+        if stripped.startswith("## "):
+            current = ""
+            continue
+        if current and stripped.startswith("* "):
+            item = stripped[2:].strip()
+            if len(item) >= 8:
+                holders.append(
+                    {
+                        "line": index,
+                        "section": current,
+                        "item": item,
+                        "seed": _is_seed(item),
+                        "weight": extract_weight(item),
+                        "date": _rule_date(item),
+                    }
+                )
+    return holders
+
+
+def fit_limits(text: str, cfg: dict | None = None, *, force: bool = False) -> tuple[str, list[dict]]:
+    """Уложить файл в лимиты, вытеснив наименее ценные правила.
+
+    Порядок вытеснения детерминированный: сначала правила без провенанса seed,
+    затем с меньшим весом, затем более старые. Базовые seed-правила уходят
+    последними, чтобы шаблон не терял опору. Вытесненные правила возвращаются
+    вызывающему: он пишет их в архив, ничего не пропадает.
+
+    По умолчанию файл не трогается, пока не превышен жёсткий лимит. `force`
+    уплотняет и файл выше целевой доли — это режим `knowledge compact`.
+    """
+    cfg = cfg or load_config()
+    max_rules = int(cfg.get("expertise_max_rules", 120))
+    max_bytes = int(cfg.get("expertise_max_bytes", 65536))
+    target_rules = max(1, int(max_rules * KEEP_RATIO))
+    target_bytes = int(max_bytes * KEEP_RATIO)
+
+    lines = text.splitlines()
+    holders = _rule_holders(lines)
+    if not holders:
+        return text, []
+
+    total_bytes = len(text.encode("utf-8"))
+    rules_left = len(holders)
+    over_limit = rules_left > max_rules or total_bytes > max_bytes
+    if not over_limit and not force:
+        return text, []
+    if rules_left <= target_rules and total_bytes <= target_bytes:
+        return text, []
+
+    order = sorted(holders, key=lambda h: (h["seed"], h["weight"], h["date"], h["line"]))
+    section_left = {
+        section: sum(1 for holder in holders if holder["section"] == section)
+        for section in ("practices", "anti")
+    }
+    dropped: set[int] = set()
+    archived: list[dict] = []
+    for holder in order:
+        if rules_left <= target_rules and total_bytes <= target_bytes:
+            break
+        # Последнее правило раздела не вытесняем: пустой раздел обесценивает файл.
+        if section_left[holder["section"]] <= 1:
+            continue
+        dropped.add(holder["line"])
+        archived.append({"section": holder["section"], "item": holder["item"]})
+        section_left[holder["section"]] -= 1
+        rules_left -= 1
+        total_bytes -= len((lines[holder["line"]].rstrip() + "\n").encode("utf-8"))
+
+    if not archived:
+        return text, []
+    kept = [line for index, line in enumerate(lines) if index not in dropped]
+    return "\n".join(kept).rstrip() + "\n", archived
+
+
+def archive_rel_path(rel_path: str) -> str:
+    return f".archive/{rel_path.replace('\\', '/').strip('/')}"
+
+
+def resolve_file(rel_path: str) -> Path:
+    """Путь файла внутри expertise/: выход за каталог запрещён."""
+    rel = (rel_path or "").replace("\\", "/").strip("/")
+    root = EXPERTISE_DIR.resolve()
+    path = (EXPERTISE_DIR / rel).resolve() if rel else root
+    if not rel or ".." in rel.split("/") or (path != root and root not in path.parents):
+        raise SemaError(f"Недопустимый путь экспертизы: {rel_path!r}")
+    return path
+
+
+def append_archive(rel_path: str, archived: list[dict]) -> Path:
+    """Дописать вытесненные правила в архив, зеркалящий путь активного файла."""
+    rel_path = rel_path.replace("\\", "/").strip("/")
+    path = ARCHIVE_DIR / rel_path
+    existing = read_text(path)
+    if existing.strip():
+        lines = existing.rstrip("\n").splitlines()
+    else:
+        lines = [
+            f"# Архив экспертизы: {rel_path}",
+            "",
+            "Правила вытеснены из активного файла по лимиту. В контекст воркера",
+            "они не попадают, но остаются здесь, чтобы знание не потерялось.",
+        ]
+    lines.extend(["", f"## {today()} ← {rel_path}"])
+    for section, title in (("practices", "Практики"), ("anti", "Анти-паттерны")):
+        items = [entry["item"] for entry in archived if entry["section"] == section]
+        if not items:
+            continue
+        lines.extend(["", f"**{title}**"])
+        lines.extend(f"* {item}" for item in items)
+    write_text(path, "\n".join(lines).rstrip() + "\n")
+    return path
+
+
+def _is_archive(path: Path) -> bool:
+    try:
+        return ".archive" in path.relative_to(EXPERTISE_DIR).parts
+    except ValueError:
+        return False
+
+
+def usage_rows() -> list[dict]:
+    """Заполнение файлов экспертизы относительно лимитов: для проверки и doctor."""
+    cfg = load_config()
+    max_rules = int(cfg.get("expertise_max_rules", 120))
+    max_bytes = int(cfg.get("expertise_max_bytes", 65536))
+    rows: list[dict] = []
+    for path in sorted(EXPERTISE_DIR.rglob("*.md")):
+        if path.name == "index.md" or _is_archive(path):
+            continue
+        text = read_text(path)
+        rules = parse_rules(text)
+        total = len(rules["practices"]) + len(rules["anti"])
+        size = len(text.encode("utf-8"))
+        rows.append(
+            {
+                "file": path.relative_to(EXPERTISE_DIR).as_posix(),
+                "rules": total,
+                "bytes": size,
+                "rules_pct": round(total * 100 / max_rules) if max_rules else 0,
+                "bytes_pct": round(size * 100 / max_bytes) if max_bytes else 0,
+            }
+        )
+    rows.sort(key=lambda row: max(row["rules_pct"], row["bytes_pct"]), reverse=True)
+    return rows
+
+
 # ------------------------------------------------------------- context slice
 def slice_context(
     *,
@@ -369,7 +545,7 @@ def merge_file(
 ) -> dict:
     """Слить уроки в файл экспертизы с дедупликацией и провенансом."""
     cfg = load_config()
-    path = EXPERTISE_DIR / rel_path
+    path = resolve_file(rel_path)
     original = read_text(path)
     created = not path.exists() or not original.strip()
     patch = parse_rules(patch_text)
@@ -408,12 +584,17 @@ def merge_file(
             stats["added"] += len(to_add)
 
     text = "\n".join(lines).rstrip() + "\n"
+    # Лимит не должен ломать слияние: сначала вытесняем наименее ценные правила
+    # в архив, а уже потом проверяем структуру.
+    text, archived = fit_limits(text, cfg)
     errors = validate_text(text, cfg)
     if errors:
         raise SemaError("Слияние отклонено: " + "; ".join(errors))
 
     if not dry_run:
         write_text(path, text)
+        if archived:
+            append_archive(rel_path, archived)
         if created:
             ensure_index_row(rel_path)
 
@@ -422,6 +603,8 @@ def merge_file(
         "rel_path": rel_path,
         "added": stats["added"],
         "updated": stats["updated"],
+        "archived": len(archived),
+        "archive": archive_rel_path(rel_path) if archived else "",
         "bytes": len(text.encode("utf-8")),
         "text": text,
     }
@@ -431,7 +614,7 @@ def validate_all() -> list[str]:
     cfg = load_config()
     problems: list[str] = []
     for path in sorted(EXPERTISE_DIR.rglob("*.md")):
-        if path.name == "index.md":
+        if path.name == "index.md" or _is_archive(path):
             continue
         errors = validate_text(read_text(path), cfg)
         if errors:

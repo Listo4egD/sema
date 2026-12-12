@@ -106,6 +106,118 @@ class ExpertiseTest(unittest.TestCase):
         self.assertEqual(expertise.validate_all(), [])
 
 
+class ExpertiseLimitsTest(unittest.TestCase):
+    def _text(self, rules: list[str]) -> str:
+        return (
+            "# Экспертиза: тест\n\n## 👍 Практики\n"
+            + "\n".join(rules)
+            + "\n\n## 👎 Анти-паттерны\n"
+        )
+
+    def _learned(self, count: int, *, weight: int = 1, date: str = "2026-02-01") -> list[str]:
+        return [
+            f"* Правило номер {index}: делай конкретно и проверяемо. `← t, {date}, вес {weight}`"
+            for index in range(count)
+        ]
+
+    def test_fit_limits_skips_small_file(self) -> None:
+        text = self._text(self._learned(3))
+        fitted, archived = expertise.fit_limits(
+            text, {"expertise_max_rules": 10, "expertise_max_bytes": 65536}
+        )
+        self.assertEqual(archived, [])
+        self.assertEqual(fitted, text)
+
+    def test_fit_limits_keeps_headroom(self) -> None:
+        text = self._text(self._learned(30))
+        fitted, archived = expertise.fit_limits(
+            text, {"expertise_max_rules": 20, "expertise_max_bytes": 65536}, force=True
+        )
+        rules = expertise.parse_rules(fitted)
+        total = len(rules["practices"]) + len(rules["anti"])
+        self.assertEqual(total, 17)  # 85% от 20
+        self.assertEqual(len(archived), 13)
+
+    def test_fit_limits_does_not_touch_file_below_limit(self) -> None:
+        text = self._text(self._learned(19))
+        fitted, archived = expertise.fit_limits(
+            text, {"expertise_max_rules": 20, "expertise_max_bytes": 65536}
+        )
+        self.assertEqual(archived, [])
+        self.assertEqual(fitted, text)
+
+    def test_fit_limits_protects_seed_rules(self) -> None:
+        seeds = [
+            f"* [База {index}]: опорное правило шаблона. `← seed, 2026-01-01, вес 1`"
+            for index in range(5)
+        ]
+        text = self._text(self._learned(5) + seeds)
+        fitted, archived = expertise.fit_limits(
+            text, {"expertise_max_rules": 6, "expertise_max_bytes": 65536}
+        )
+        rules = expertise.parse_rules(fitted)
+        self.assertEqual(len(rules["practices"]), 5)
+        self.assertTrue(all("[База" in item for item in rules["practices"]))
+        self.assertEqual(len(archived), 5)
+        self.assertTrue(all("Правило номер" in entry["item"] for entry in archived))
+
+    def test_fit_limits_keeps_last_rule_of_each_section(self) -> None:
+        text = (
+            "# Экспертиза: тест\n\n## 👍 Практики\n"
+            "* Единственная практика: держись её. `← t, 2026-01-01, вес 1`\n\n"
+            "## 👎 Анти-паттерны\n"
+            + "\n".join(self._learned(9, date="2026-02-01"))
+            + "\n"
+        )
+        fitted, archived = expertise.fit_limits(
+            text, {"expertise_max_rules": 5, "expertise_max_bytes": 65536}
+        )
+        rules = expertise.parse_rules(fitted)
+        self.assertEqual(len(rules["practices"]), 1)
+        self.assertTrue(all(entry["section"] == "anti" for entry in archived))
+
+    def test_merge_archives_overflow_instead_of_failing(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        old_dir = expertise.EXPERTISE_DIR
+        old_archive = expertise.ARCHIVE_DIR
+        expertise.EXPERTISE_DIR = base
+        expertise.ARCHIVE_DIR = base / ".archive"
+        self.addCleanup(setattr, expertise, "EXPERTISE_DIR", old_dir)
+        self.addCleanup(setattr, expertise, "ARCHIVE_DIR", old_archive)
+
+        path = base / "programming" / "huge.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self._text(self._learned(121)), encoding="utf-8")
+
+        patch = "## 👍 Практики\n* Новый урок: не дублируй одно и то же правило.\n"
+        result = expertise.merge_file("programming/huge.md", patch, "t")
+
+        self.assertGreater(result["archived"], 0)
+        self.assertTrue(result["archive"].endswith("programming/huge.md"))
+        kept = expertise.parse_rules(path.read_text(encoding="utf-8"))
+        self.assertLessEqual(len(kept["practices"]) + len(kept["anti"]), 102)
+        archive = expertise.ARCHIVE_DIR / "programming" / "huge.md"
+        self.assertTrue(archive.exists())
+        self.assertIn("Правило номер", archive.read_text(encoding="utf-8"))
+        # Архив не считается активным файлом: проверка его не ругает.
+        self.assertEqual(expertise.validate_all(), [])
+
+    def test_usage_rows_sorted_and_non_empty(self) -> None:
+        rows = expertise.usage_rows()
+        self.assertTrue(rows)
+        levels = [max(row["rules_pct"], row["bytes_pct"]) for row in rows]
+        self.assertEqual(levels, sorted(levels, reverse=True))
+
+    def test_resolve_file_rejects_escape(self) -> None:
+        with self.assertRaises(Exception):
+            expertise.resolve_file("../config.json")
+        with self.assertRaises(Exception):
+            expertise.resolve_file("programming/../../config.json")
+        self.assertTrue(str(expertise.resolve_file("programming/general.md")).endswith("general.md"))
+
+
 class RegistryTest(unittest.TestCase):
     def test_general_worker_matches_any_domain(self) -> None:
         agent = registry.match("programming", "php")
