@@ -34,15 +34,20 @@ def match(domain: str, stack: str = "", tags: list[str] | None = None) -> dict |
     for agent in load()["agents"]:
         score = 0.0
         agent_domain = (agent.get("domain") or "").lower()
-        if agent_domain == (domain or "").lower():
+        exact_domain = agent_domain == (domain or "").lower()
+        if exact_domain:
             score += 3.0
         elif agent_domain in ("any", ""):
             score += 1.0
-        else:
-            continue
         agent_stack = {item.lower() for item in (agent.get("stack") or []) if item}
-        score += 3.0 * len(agent_stack & probe)
-        score += len({tag.lower() for tag in (agent.get("tags") or [])} & probe)
+        stack_hits = len(agent_stack & probe)
+        score += 3.0 * stack_hits
+        tag_hits = len({tag.lower() for tag in (agent.get("tags") or [])} & probe)
+        score += tag_hits
+        # Домен — класс работы, стек — конкретная технология. Профиль из
+        # смежного домена допустим, только если совпал стек или тег.
+        if not exact_domain and agent_domain not in ("any", "") and not (stack_hits or tag_hits):
+            continue
 
         stats = agent.get("stats") or {}
         success = int(stats.get("success", 0))

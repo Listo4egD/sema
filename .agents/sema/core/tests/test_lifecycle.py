@@ -165,6 +165,24 @@ class RegistryStatsTest(SemaCLITestCase):
         self.assertEqual(self.stats("py-worker")["success"], 1)
         self.assertEqual(self.stats("general-worker")["runs"], 0)
 
+    def test_stack_profile_from_neighbor_domain_is_used(self) -> None:
+        prompt = "Роль: писать Godot/GDScript-код, минимальный диф, без секретов в логах.\n"
+        self.cli(
+            "registry", "add", "godot-worker",
+            "--name", "Godot-воркер",
+            "--domain", "game",
+            "--stack", "godot",
+            "--tags", "godot",
+            "--file", "-",
+            stdin=prompt,
+            expect=0,
+        )
+        task_id = self.prepare(domain="programming", stack="godot")
+        self.assertEqual(self.state(task_id)["agent"], "godot-worker")
+        self.cli("finish", task_id, "ok")
+        self.assertEqual(self.stats("godot-worker")["success"], 1)
+        self.assertEqual(self.stats("general-worker")["runs"], 0)
+
     def test_registry_match_pins_profile_to_task(self) -> None:
         prompt = "Роль: писать Python-код и тесты, минимальный диф, без секретов в логах.\n"
         self.cli(

@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 CORE = Path(__file__).resolve().parents[1]
 if str(CORE) not in sys.path:
@@ -227,6 +228,63 @@ class RegistryTest(unittest.TestCase):
 
     def test_match_unknown_domain_still_generic(self) -> None:
         self.assertIsNotNone(registry.match("design"))
+
+    def test_stack_match_beats_other_domain(self) -> None:
+        data = {
+            "agents": [
+                {"id": "general-worker", "domain": "any", "stack": [], "tags": [], "stats": {}},
+                {
+                    "id": "godot-worker",
+                    "domain": "game",
+                    "stack": ["godot"],
+                    "tags": ["godot"],
+                    "stats": {},
+                },
+            ]
+        }
+        with mock.patch.object(registry, "load", return_value=data):
+            agent = registry.match("programming", "godot")
+        self.assertIsNotNone(agent)
+        self.assertEqual(agent["id"], "godot-worker")
+
+    def test_other_domain_without_stack_is_ignored(self) -> None:
+        data = {
+            "agents": [
+                {
+                    "id": "designer",
+                    "domain": "design",
+                    "stack": ["figma"],
+                    "tags": ["ui"],
+                    "stats": {},
+                }
+            ]
+        }
+        with mock.patch.object(registry, "load", return_value=data):
+            self.assertIsNone(registry.match("programming", "godot"))
+
+    def test_exact_domain_wins_without_stack(self) -> None:
+        data = {
+            "agents": [
+                {
+                    "id": "programming-worker",
+                    "domain": "programming",
+                    "stack": [],
+                    "tags": [],
+                    "stats": {},
+                },
+                {
+                    "id": "game-worker",
+                    "domain": "game",
+                    "stack": ["godot"],
+                    "tags": ["godot"],
+                    "stats": {},
+                },
+            ]
+        }
+        with mock.patch.object(registry, "load", return_value=data):
+            agent = registry.match("programming")
+        self.assertIsNotNone(agent)
+        self.assertEqual(agent["id"], "programming-worker")
 
     def test_profile_file_exists(self) -> None:
         for agent in registry.load()["agents"]:
