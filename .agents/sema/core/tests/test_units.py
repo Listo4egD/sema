@@ -323,6 +323,12 @@ class NextActionTest(unittest.TestCase):
         action = next_action({"stage": "linter", "flags": {"tests": True}, "id": "t"})
         self.assertIn("lint t", action["command"])
 
+    def test_audit_command_requires_verdict(self) -> None:
+        action = next_action({"stage": "audit", "flags": {"tests": False}, "id": "t"})
+        self.assertIn("--section audit", action["command"])
+        self.assertIn("--verdict ok", action["command"])
+        self.assertIn("--verdict fail", action["hint"])
+
     def test_done_stage(self) -> None:
         action = next_action({"stage": "done", "flags": {}, "id": "t"})
         self.assertFalse(action["needs_user"])

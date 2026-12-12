@@ -503,8 +503,18 @@ def next_action(state: dict) -> dict:
         if phase == "audit":
             return {
                 "stage": stage,
-                "action": "Запусти субагента-аудитора: сверка с acceptance.md и запись вердикта.",
-                "command": f"{cli} report add {task_id} --section audit --file -",
+                "action": (
+                    "Запусти субагента-аудитора: сверка с acceptance.md. "
+                    "Запиши вердикт: ok — принять, fail — вернуть на доработку."
+                ),
+                "command": (
+                    f"{cli} report add {task_id} "
+                    "--section audit --verdict ok --file -"
+                ),
+                "hint": (
+                    f"если аудит не пройден: {cli} report add {task_id} "
+                    "--section audit --verdict fail --file -"
+                ),
                 "needs_user": False,
             }
         agent = wf.step_agent(step) or f"sema-{stage}"

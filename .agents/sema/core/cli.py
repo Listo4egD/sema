@@ -898,14 +898,16 @@ def cmd_report(args) -> int:
     if not body.strip():
         raise SemaError("Пустой отчёт")
     if args.section == "audit":
+        verdict = (args.verdict or "").lower()
+        if verdict not in ("ok", "fail"):
+            raise SemaError("Для аудита укажи вердикт: --verdict ok|fail")
         path = reports.audit(task, body)
         say(f"Аудит записан: {path}")
-        verdict = (args.verdict or "").lower()
         if verdict == "ok":
             task.advance("knowledge", note="аудит: принято")
             say("")
             print_action(task)
-        elif verdict == "fail":
+        else:
             say("Аудит не пройден — нужен патч и новая попытка.")
         return OK
     if args.section == "findings":

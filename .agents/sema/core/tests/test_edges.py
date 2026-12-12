@@ -11,6 +11,17 @@ from helpers import SemaCLITestCase  # noqa: E402
 
 
 class EdgeCaseTest(SemaCLITestCase):
+    def reach_audit(self, title: str = "Аудит") -> str:
+        (self.target / "main.py").write_text("x = 1\n", encoding="utf-8")
+        self.cli("new", title, "--target", self.target, "--stack", "python")
+        task_id = self.only_task()
+        self.cli("configure", task_id, "--tests", "no", "--design", "none")
+        self.cli("criteria", "set", task_id, "--text", "код работает")
+        self.cli("criteria", "freeze", task_id)
+        for _ in range(3):
+            self.cli("advance", task_id)
+        return task_id
+
     def test_ambiguous_continue_requires_id(self) -> None:
         self.cli("new", "Задача один", "--target", self.target, "--stack", "python")
         self.cli("new", "Задача два", "--target", self.target, "--stack", "python")
@@ -82,6 +93,28 @@ class EdgeCaseTest(SemaCLITestCase):
         self.assertEqual(state["stage"], "worker")
         self.assertEqual(state["attempt"], 2)
         self.assertTrue((self.root / "runs" / task_id / "patches" / "attempt-2.md").exists())
+
+    def test_audit_without_verdict_is_rejected(self) -> None:
+        task_id = self.reach_audit("Аудит без вердикта")
+        result = self.cli(
+            "report", "add", task_id,
+            "--section", "audit", "--text", "ПРИНЯТО",
+            expect=None,
+        )
+        self.assertEqual(result.returncode, 5)
+        self.assertIn("--verdict", result.stderr)
+        self.assertFalse((self.root / "runs" / task_id / "reports" / "audit.md").exists())
+
+    def test_audit_fail_keeps_stage_and_writes_report(self) -> None:
+        task_id = self.reach_audit("Аудит с провалом")
+        self.cli(
+            "report", "add", task_id,
+            "--section", "audit", "--verdict", "fail", "--text", "НЕ ПРИНЯТО",
+        )
+        state = json.loads((self.root / "runs" / task_id / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["stage"], "audit")
+        self.assertEqual(state["status"], "active")
+        self.assertTrue((self.root / "runs" / task_id / "reports" / "audit.md").exists())
 
     def test_knowledge_merge_rejects_empty_patch(self) -> None:
         self.cli("new", "Пустой патч", "--target", self.target, "--stack", "python")
