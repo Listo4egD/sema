@@ -30,6 +30,10 @@ class LifecycleTest(SemaCLITestCase):
 
         self.cli("configure", task_id, "--tests", "yes", "--design", "none")
         self.cli("plan", "note", task_id, "--text", "1. Функция add\n2. Тест на сумму")
+        plan_text = (self.root / "runs" / task_id / "plan.md").read_text(encoding="utf-8")
+        self.assertIn("создана", plan_text)
+        self.assertIn("заметка", plan_text)
+        self.assertNotIn("`note`", plan_text)
         self.cli("advance", task_id, "--to", "criteria")
         self.cli("criteria", "set", task_id, "--text", "add(a, b) возвращает сумму a и b")
         self.cli("criteria", "freeze", task_id)

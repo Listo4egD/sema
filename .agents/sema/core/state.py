@@ -27,6 +27,21 @@ STATUS_LABELS = {
     "done": "завершена",
 }
 
+HISTORY_LABELS = {
+    "created": "создана",
+    "configured": "настроена",
+    "ok": "шаг выполнен",
+    "note": "заметка",
+    "workflow": "смена воркфлоу",
+    "execution": "исполнение",
+    "parallel-plan": "параллельный план",
+    "retry": "новая попытка",
+    "done": "завершена",
+    "failed": "провал",
+    "infra": "сбой инфраструктуры",
+    "agent": "выбран профиль",
+}
+
 
 class SemaError(Exception):
     """Ожидаемая ошибка ядра: печатается без трейсбека."""
@@ -345,10 +360,13 @@ class Task:
             lines.append("## История")
             for item in history[-8:]:
                 note = item.get("note") or ""
+                stage = self.step_title(str(item.get("stage") or ""))
+                status_raw = str(item.get("status") or "")
+                status = HISTORY_LABELS.get(status_raw, status_raw)
                 lines.append(
-                    f"- `{item.get('ts', '')}` {item.get('stage')} · "
-                    f"{item.get('status')} · попытка {item.get('attempt')}"
-                    + (f" — {note}" if note else "")
+                    f"- `{item.get('ts', '')}` {stage} · "
+                    f"{status} · попытка {item.get('attempt')}"
+                    + (f" - {note}" if note else "")
                 )
             lines.append("")
         return "\n".join(lines)
