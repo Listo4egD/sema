@@ -86,11 +86,17 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
     if dst.exists():
         if dst.is_symlink() or not dst.is_dir():
             raise SemaError(f"Каталог системы должен быть обычным каталогом: {dst}")
+        _assert_readable(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
         stash = Path(tempfile.mkdtemp(prefix=".sema-upgrade-", dir=str(dst.parent)))
-        preserved = _stash(dst, stash)
-        if _stash_custom(dst, stash / "custom", src):
-            preserved.append("свои файлы")
+        try:
+            preserved = _stash(dst, stash)
+            if _stash_custom(dst, stash / "custom", src):
+                preserved.append("свои файлы")
+        except Exception:
+            _rollback(dst, stash)
+            _rmtree(stash)
+            raise
 
     # Собираем новую версию рядом, ничего не удаляя у проекта.
     stage_root: Path | None = None
@@ -105,9 +111,8 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
         (staged / "runs").mkdir(exist_ok=True)
     except Exception:
         if stash is not None:
-            _restore(dst, stash)
-            _restore_custom(dst, stash / "custom")
-            _rmtree(stash)
+            if _rollback(dst, stash):
+                _rmtree(stash)
         if stage_root is not None:
             _rmtree(stage_root)
         raise
@@ -207,6 +212,120 @@ def _stash_custom(dst: Path, stash: Path, src: Path) -> list[str]:
     return kept
 
 
+def _can_read(path: Path) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            handle.read(1)
+        return True
+    except OSError:
+        return False
+
+
+def _assert_readable(dst: Path) -> None:
+    """До перемещения данных проверяем, что всё сохраняемое читается.
+
+    Иначе копирование в новую версию упадёт уже после того, как старый каталог
+    разобран, и проект останется без истории и экспертизы.
+    """
+    blocked: list[str] = []
+    for rel in PRESERVE:
+        source = dst / rel
+        try:
+            if source.is_symlink() or not source.exists():
+                continue
+            if source.is_dir():
+                for root, _dirs, files in os.walk(source):
+                    for name in files:
+                        path = Path(root) / name
+                        if path.is_symlink() or _can_read(path):
+                            continue
+                        blocked.append(path.relative_to(dst).as_posix())
+            elif not _can_read(source):
+                blocked.append(rel)
+        except OSError:
+            blocked.append(rel)
+    if not blocked:
+        return
+    shown = "\n".join(f"  {item}" for item in blocked[:5])
+    rest = f"\n  … ещё {len(blocked) - 5}" if len(blocked) > 5 else ""
+    raise SemaError(
+        "Не удалось прочитать сохранённые данные SEMA — переустановка отменена, "
+        "проект не изменён.\n"
+        "Обычно причина в правах доступа: файлы созданы другим пользователем "
+        "или скопированы из резервной копии.\n"
+        f"Файлы:\n{shown}{rest}\n"
+        "Проверь права на эти файлы и повтори установку."
+    )
+
+
+def _rollback(dst: Path, stash: Path) -> bool:
+    """Возвращает сохранённое на место переименованием, без чтения файлов.
+
+    Чтение может быть запрещено (чужие права, «только чтение»), а переименование
+    внутри тома работает. Возвращает False, если что-то вернуть не удалось.
+    """
+    ok = True
+    for rel in PRESERVE:
+        source = stash / rel
+        try:
+            if not source.exists() and not source.is_symlink():
+                continue
+        except OSError:
+            ok = False
+            continue
+        target = dst / rel
+        try:
+            if target.is_symlink() or target.is_file():
+                _remove_file(target)
+            elif target.exists():
+                _rmtree(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+        except OSError:
+            ok = False
+    custom = stash / "custom"
+    if custom.exists():
+        for root, _dirs, files in os.walk(custom):
+            for name in files:
+                source = Path(root) / name
+                target = dst / source.relative_to(custom)
+                try:
+                    if target.exists():
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+                except OSError:
+                    ok = False
+    return ok
+
+
+def _remove_file(path: Path) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE)
+    except OSError:
+        pass
+    path.unlink(missing_ok=True)
+
+
+def _merge_tree(source: Path, target: Path) -> None:
+    """Копирует дерево поверх существующего, снимая «только чтение» с целей."""
+    target.mkdir(parents=True, exist_ok=True)
+    for root, _dirs, files in os.walk(source):
+        base = target / Path(root).relative_to(source)
+        base.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            src = Path(root) / name
+            if src.is_symlink():
+                continue
+            dst = base / name
+            if dst.exists():
+                try:
+                    os.chmod(dst, stat.S_IWRITE)
+                except OSError:
+                    pass
+            shutil.copy2(src, dst)
+
+
 def _restore_custom(dst: Path, source: Path) -> None:
     if not source.exists():
         return
@@ -254,7 +373,7 @@ def _restore(dst: Path, stash: Path) -> None:
         elif rel == "agents/profiles" and source.is_dir():
             _restore_profiles(target, source, dst / "backups" / _stamp())
         elif source.is_dir():
-            shutil.copytree(source, target, dirs_exist_ok=True)
+            _merge_tree(source, target)
         else:
             shutil.copy2(source, target)
 
@@ -288,7 +407,7 @@ def _restore_expertise(target: Path, source: Path) -> None:
     """Сохраняет экспертизу проекта и изученные правила, не теряя новые файлы."""
     fresh_index = target / "index.md"
     fresh_text = read_text(fresh_index, "") if fresh_index.exists() else ""
-    shutil.copytree(source, target, dirs_exist_ok=True)
+    _merge_tree(source, target)
     old_text = read_text(target / "index.md", "") if (target / "index.md").exists() else ""
     merged = _merge_index(fresh_text, old_text)
     if merged != old_text:

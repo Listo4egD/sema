@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import stat
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 from helpers import SemaCLITestCase  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import install as install_mod  # noqa: E402
 
 
 class InstallTest(SemaCLITestCase):
@@ -301,6 +308,94 @@ class InstallTest(SemaCLITestCase):
         out = self.cli("install", app, expect=0)
         self.assertEqual(gitignore.read_text(encoding="utf-8"), "build/\n")
         self.assertIn(".agents/sema/", out.stdout)
+
+
+class InstallRecoveryTest(SemaCLITestCase):
+    """Сбой переустановки не должен оставлять проект без данных."""
+
+    def app(self) -> Path:
+        app = self.tmp / "app"
+        app.mkdir()
+        (app / "main.py").write_text("print(1)\n", encoding="utf-8")
+        return app
+
+    def installed_app(self) -> tuple[Path, Path]:
+        app = self.app()
+        install_mod.install(str(app), source=str(self.root))
+        installed = app / ".agents" / "sema"
+        note = installed / "expertise" / "programming" / "godot.md"
+        note.write_text("* моё правило `← init, 2026-01-01, вес 1`\n", encoding="utf-8")
+        run = installed / "runs" / "2026-10-29-test"
+        run.mkdir(parents=True)
+        (run / "state.json").write_text('{"stage": "done"}', encoding="utf-8")
+        return app, installed
+
+    def temp_leftovers(self, app: Path) -> list[str]:
+        return sorted(
+            p.name
+            for p in (app / ".agents").iterdir()
+            if p.name.startswith((".sema-stage-", ".sema-upgrade-"))
+        )
+
+    def test_failed_restore_rolls_data_back(self) -> None:
+        app, installed = self.installed_app()
+        config = (installed / "config.json").read_text(encoding="utf-8")
+
+        with mock.patch.object(
+            install_mod, "_restore", side_effect=RuntimeError("сбой сборки")
+        ):
+            with self.assertRaises(RuntimeError):
+                install_mod.install(str(app), source=str(self.root), force=True)
+
+        note = installed / "expertise" / "programming" / "godot.md"
+        self.assertIn("моё правило", note.read_text(encoding="utf-8"))
+        self.assertEqual(
+            (installed / "runs" / "2026-10-29-test" / "state.json").read_text(
+                encoding="utf-8"
+            ),
+            '{"stage": "done"}',
+        )
+        self.assertEqual((installed / "config.json").read_text(encoding="utf-8"), config)
+        self.assertEqual(self.temp_leftovers(app), [])
+
+    def test_unreadable_data_aborts_before_touching_project(self) -> None:
+        app, installed = self.installed_app()
+        blocked = installed / "expertise" / "programming" / "general.md"
+        before = blocked.read_text(encoding="utf-8")
+        real = install_mod._can_read
+
+        def fake(path: Path) -> bool:
+            if path.name == "general.md":
+                return False
+            return real(path)
+
+        with mock.patch.object(install_mod, "_can_read", side_effect=fake):
+            with self.assertRaises(install_mod.SemaError) as ctx:
+                install_mod.install(str(app), source=str(self.root), force=True)
+
+        message = str(ctx.exception)
+        self.assertIn("переустановка отменена", message)
+        self.assertIn("general.md", message)
+        self.assertEqual(blocked.read_text(encoding="utf-8"), before)
+        self.assertTrue(
+            (installed / "expertise" / "programming" / "godot.md").exists()
+        )
+        self.assertEqual(self.temp_leftovers(app), [])
+
+    def test_merge_tree_overwrites_readonly_target(self) -> None:
+        source = self.tmp / "fresh"
+        target = self.tmp / "old"
+        source.mkdir()
+        target.mkdir()
+        (source / "note.md").write_text("новое\n", encoding="utf-8")
+        (target / "note.md").write_text("старое\n", encoding="utf-8")
+        os.chmod(target / "note.md", stat.S_IREAD)
+
+        install_mod._merge_tree(source, target)
+
+        self.assertEqual(
+            (target / "note.md").read_text(encoding="utf-8"), "новое\n"
+        )
 
 
 if __name__ == "__main__":
