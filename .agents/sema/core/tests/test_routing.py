@@ -27,6 +27,33 @@ class ClassifyTest(SemaCLITestCase):
         self.assertEqual(decision["preset"], "risky")
         self.assertEqual(decision["risk"], "high")
 
+    def test_docs_do_not_escalate_to_design_or_app(self) -> None:
+        cases = [
+            "Актуализировать документацию проекта под текущий код: изменились герои и экран выбора",
+            "Доактуализировать документацию: plan/core-mechanics.md и plan/mvp-and-next.md",
+            "Написать документацию с нуля",
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(routing.classify(text)["preset"], "feature")
+
+    def test_short_docs_edit_is_tiny(self) -> None:
+        self.assertEqual(routing.classify("Поправить README")["preset"], "tiny")
+
+    def test_docs_with_ui_action_stays_design(self) -> None:
+        decision = routing.classify("Добавить экран профиля и обновить документацию")
+        self.assertEqual(decision["preset"], "design")
+
+    def test_docs_risk_stays_risky(self) -> None:
+        decision = routing.classify("Обновить документацию по доступам и секретам")
+        self.assertEqual(decision["preset"], "risky")
+
+    def test_app_creation_still_wins_over_docs(self) -> None:
+        self.assertEqual(
+            routing.classify("Создать приложение с нуля и документацию")["preset"], "app"
+        )
+        self.assertEqual(routing.classify("Сделай MVP")["preset"], "app")
+
     def test_budgets_grow_with_complexity(self) -> None:
         attempts = [
             routing.classify(text)["max_attempts"]

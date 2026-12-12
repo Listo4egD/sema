@@ -51,9 +51,24 @@ _RISK = re.compile(
     re.IGNORECASE,
 )
 _APP = re.compile(
-    r"с\s+нуля|новое\s+приложение|новый\s+проект|разработай\s+приложение|"
-    r"создай\s+приложение|микросервис|mvp|from\s+scratch|new\s+app|scaffold|"
-    r"полноценн(ое|ый)\s+(приложение|сервис)",
+    r"(?:приложен|проект|сервис|сайт|игр|бот|api)\w*[^.]{0,30}?с\s+нуля|"
+    r"с\s+нуля\s+(?:приложен|проект|сервис|сайт|игр|бот|api)|"
+    r"новое\s+приложение|новый\s+проект|разработай\s+приложение|"
+    r"создай\s+приложение|микросервис|(?<![/\w-])mvp(?![-_/.\w])|"
+    r"mvp\s*[-–—]?\s*(?:прилож|сервис|продукт|проект)|"
+    r"from\s+scratch|new\s+app|scaffold|"
+    r"полноценн(?:ое|ый)\s+(?:приложение|сервис)",
+    re.IGNORECASE,
+)
+_DOCS = re.compile(
+    r"документац|документ\b|\bdocs?\b|readme|инструкц|руководств|"
+    r"справк|комментар|changelog",
+    re.IGNORECASE,
+)
+_UI_ACTION = re.compile(
+    r"(?:сдела|созда|добав|сверста|нарису|покаж|передела|поправ|измен|"
+    r"реализу|обнов)\w*\s+(?:нов\w+\s+)?"
+    r"(?:экран|интерфейс|меню|макет|ui\b|ux\b|верстк|анимац|кнопк|иконк)",
     re.IGNORECASE,
 )
 _DESIGN = re.compile(
@@ -79,6 +94,13 @@ def classify(text: str, *, stack: str = "") -> dict:
     elif _APP.search(low):
         preset = "app"
         reasons.append("похоже на новый проект или несколько слоёв")
+    elif _DOCS.search(low) and not _UI_ACTION.search(low):
+        if _TINY.search(low) and len(low) < 160:
+            preset = "tiny"
+            reasons.append("небольшая правка документации")
+        else:
+            preset = "feature"
+            reasons.append("правка документации без проектирования")
     elif _DESIGN.search(low):
         preset = "design"
         reasons.append("задача про интерфейс, дизайн или UX")
