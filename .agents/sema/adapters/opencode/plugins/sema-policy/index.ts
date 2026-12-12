@@ -48,6 +48,8 @@ function makeCheck(root: string) {
         encoding: "utf-8",
         env: { ...process.env, SEMA_ROOT: join(root, ".agents", "sema") },
         cwd: root,
+        // На Windows дочерний python иначе на миг открывает консольное окно.
+        windowsHide: true,
       })
       if (proc.status === 2) {
         return String(proc.stderr || "").trim() || "SEMA: путь запрещён политикой"

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from paths import load_config
+from paths import load_config, no_window_kwargs
 
 SKIP_DIRS = {
     ".git", ".agents", "node_modules", "vendor", "__pycache__", ".venv", "venv",
@@ -195,6 +195,7 @@ def docker_ready() -> bool:
             errors="replace",
             timeout=10,
             shell=False,
+            **no_window_kwargs(),
         )
         _DOCKER_READY = result.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -246,6 +247,7 @@ def run_command(command: dict, target: Path, *, timeout: int | None = None, sand
             errors="replace",
             timeout=timeout,
             shell=False,
+            **no_window_kwargs(),
         )
     except FileNotFoundError:
         result.update(code=127, status="infra", note="команда не найдена")

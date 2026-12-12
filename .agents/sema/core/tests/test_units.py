@@ -12,10 +12,23 @@ if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 
 import expertise  # noqa: E402
+import paths  # noqa: E402
 import registry  # noqa: E402
 import toolchain  # noqa: E402
 import workflow_defs as wf  # noqa: E402
 from state import next_action  # noqa: E402
+
+
+class NoWindowTest(unittest.TestCase):
+    def test_windows_hides_child_console(self) -> None:
+        with mock.patch.object(paths.os, "name", "nt"), mock.patch.object(
+            paths.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True
+        ):
+            self.assertEqual(paths.no_window_kwargs(), {"creationflags": 0x08000000})
+
+    def test_posix_has_no_extra_flags(self) -> None:
+        with mock.patch.object(paths.os, "name", "posix"):
+            self.assertEqual(paths.no_window_kwargs(), {})
 
 
 class ExpertiseTest(unittest.TestCase):

@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -46,6 +47,14 @@ DEFAULTS = {
     "snapshot_max_total_bytes": 20971520,
     "sandbox": {"mode": "auto", "images": {}},
 }
+
+
+def no_window_kwargs() -> dict:
+    """На Windows не даём дочерним консольным процессам мигать окном."""
+    if os.name != "nt":
+        return {}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return {"creationflags": flags} if flags else {}
 
 _PAIRS = (
     "а:a,б:b,в:v,г:g,д:d,е:e,ё:e,ж:zh,з:z,и:i,й:j,к:k,л:l,м:m,н:n,"

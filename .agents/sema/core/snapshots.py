@@ -8,7 +8,15 @@ import subprocess
 from pathlib import Path
 
 import policy as policy_mod
-from paths import SEMA_ROOT, load_config, now_iso, read_json, sha256_file, write_json
+from paths import (
+    SEMA_ROOT,
+    load_config,
+    no_window_kwargs,
+    now_iso,
+    read_json,
+    sha256_file,
+    write_json,
+)
 from state import SemaError, Task
 
 IGNORE_DIRS = {
@@ -59,6 +67,7 @@ def git_run(args: list[str], cwd: Path) -> subprocess.CompletedProcess | None:
             timeout=60,
             shell=False,
             env=env,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

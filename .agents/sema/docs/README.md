@@ -24,6 +24,12 @@ SEMA — самообучающаяся мультиагентная систе�
 
 Если запускаешь из `cmd.exe`, префикс не нужен: `sema.cmd install D:\Projects\myapp`.
 
+Launcher ищет рабочий Python (`python`, `py`, `python3`). Если интерпретатор
+нестандартный, задай `SEMA_PYTHON` — тогда перебор не выполняется:
+`$env:SEMA_PYTHON = "C:\Python312\python.exe"`. На Windows дочерние процессы
+SEMA (git, линтеры, тесты, docker, проверка политики) запускаются скрыто, без
+мелькающих консольных окон.
+
 На Linux/macOS:
 
 ```sh

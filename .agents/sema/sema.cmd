@@ -5,6 +5,9 @@ set "CLI=%~dp0core\cli.py"
 set "SEMA_PY="
 set "SEMA_EXTRA="
 
+rem Явный интерпретатор из окружения важнее перебора: меньше лишних процессов.
+if defined SEMA_PYTHON set "SEMA_PY=%SEMA_PYTHON%"
+
 for %%P in (python py python3) do (
   if not defined SEMA_PY (
     %%P -c "" >nul 2>nul
@@ -19,5 +22,5 @@ if not defined SEMA_PY (
 
 if /i "%SEMA_PY%"=="py" set "SEMA_EXTRA=-3"
 
-%SEMA_PY% %SEMA_EXTRA% "%CLI%" %*
+"%SEMA_PY%" %SEMA_EXTRA% "%CLI%" %*
 exit /b %errorlevel%
