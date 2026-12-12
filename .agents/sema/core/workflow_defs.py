@@ -221,6 +221,24 @@ def is_read_only(step: dict) -> bool:
     return step.get("kind") in ("check", "review")
 
 
+def step_agent(step: dict) -> str:
+    """Профиль, исполняющий шаг. Пустая строка — шаг ведёт оркестратор или проверка."""
+    agent = step.get("agent")
+    if agent:
+        return str(agent)
+    kind = step.get("kind")
+    step_id = str(step.get("id") or "")
+    if kind == "worker":
+        if step_id == "test_writer" or step.get("writes") == "tests":
+            return "sema-tester"
+        return "sema-worker"
+    if kind == "review":
+        return f"sema-{step.get('phase') or step_id}"
+    if kind == "custom":
+        return f"sema-{step_id}"
+    return ""
+
+
 def parallelizable(step: dict) -> bool:
     return bool(step.get("parallel", True)) and is_read_only(step)
 

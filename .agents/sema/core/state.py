@@ -145,6 +145,7 @@ class Task:
             self.state["status"] = "done"
         elif self.state.get("status") in (None, "blocked", "failed"):
             self.state["status"] = "active"
+        self._remember_agent(target)
         self.log(target_stage, "ok", note or "")
         self.save()
         return target_stage
@@ -164,6 +165,7 @@ class Task:
         self.state["attempt"] = attempt
         self.state["stage"] = wf.first_worker(self.steps)
         self.state["status"] = "active"
+        self._remember_agent(wf.step_by_id(self.steps, self.state["stage"]) or {})
         write_text(
             self.path("patches", f"attempt-{attempt}.md"),
             f"# Патч ошибок — попытка {attempt}\n\n"
@@ -201,6 +203,41 @@ class Task:
         self.state["agent"] = agent_id
         self.log(self.state["stage"], "agent", agent_id)
         self.save()
+
+    def _agent_for(self, step: dict) -> str:
+        """Профиль для шага: явный, затем подбор по домену и стеку задачи."""
+        agent = wf.step_agent(step)
+        if not agent:
+            return ""
+        if step.get("kind") == "worker" and not step.get("agent"):
+            if step.get("id") == "test_writer":
+                return agent
+            matched = _worker_profile(self.state)
+            if matched:
+                return matched
+        return agent
+
+    def _remember_agent(self, step: dict) -> None:
+        """Запоминает профиль рабочего шага, чтобы `finish` обновил статистику."""
+        if self.state.get("agent"):
+            return
+        if step.get("kind") not in ("worker", "custom"):
+            return
+        agent = self._agent_for(step)
+        if agent:
+            self.state["agent"] = agent
+
+    def primary_agent(self) -> str:
+        """Кто исполнял работу: записанный профиль или первый рабочий шаг."""
+        agent = str(self.state.get("agent") or "")
+        if agent:
+            return agent
+        for step in self.steps:
+            if step.get("kind") in ("worker", "custom"):
+                found = self._agent_for(step)
+                if found:
+                    return found
+        return ""
 
     def freeze_criteria(self, text: str | None = None) -> str:
         path = self.dir / "acceptance.md"
@@ -333,6 +370,14 @@ def default_next(state: dict) -> str:
     return wf.next_step(steps, state.get("stage", "intake"), tests_on)
 
 
+def _worker_profile(state: dict) -> str:
+    """Профиль воркера по домену и стеку задачи. Подбор тот же, что у registry match."""
+    from registry import match
+
+    found = match(state.get("domain") or "", state.get("stack") or "")
+    return str(found.get("id")) if found else ""
+
+
 def next_action(state: dict) -> dict:
     """Что делать дальше. Используется командой `next` и в plan.md."""
     task_id = state.get("id", "<id>")
@@ -437,11 +482,17 @@ def next_action(state: dict) -> dict:
                 "hint": f"после отчёта: {cli} advance {task_id}",
                 "needs_user": False,
             }
-        agent = step.get("agent") or "sema-worker"
+        agent = wf.step_agent(step) or "sema-worker"
+        profile = str(state.get("agent") or "")
+        note = (
+            f" с профилем `agents/profiles/{profile}.md`"
+            if profile and profile != agent
+            else ""
+        )
         return {
             "stage": stage,
             "action": (
-                f"Запусти субагента `{agent}`. Передай: путь к контексту `{context}`, "
+                f"Запусти субагента `{agent}`{note}. Передай: путь к контексту `{context}`, "
                 f"задачу и (если есть) патч `{patch}`."
             ),
             "command": None,
@@ -456,7 +507,7 @@ def next_action(state: dict) -> dict:
                 "command": f"{cli} report add {task_id} --section audit --file -",
                 "needs_user": False,
             }
-        agent = step.get("agent") or f"sema-{stage}"
+        agent = wf.step_agent(step) or f"sema-{stage}"
         section = step.get("report_section")
         if section:
             return {
@@ -477,7 +528,7 @@ def next_action(state: dict) -> dict:
             "needs_user": False,
         }
     if kind == "custom":
-        agent = step.get("agent") or f"sema-{stage}"
+        agent = wf.step_agent(step) or f"sema-{stage}"
         return {
             "stage": stage,
             "action": (

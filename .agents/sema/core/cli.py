@@ -925,7 +925,7 @@ def cmd_report(args) -> int:
 def cmd_finish(args) -> int:
     task = pick_task(args)
     ok = args.result.strip().lower() in ("ok", "success", "успех", "да")
-    agent_id = task.state.get("agent")
+    agent_id = task.primary_agent()
     if agent_id:
         registry_mod.bump(agent_id, ok)
     task.finish(ok)

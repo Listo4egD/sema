@@ -99,6 +99,73 @@ class LifecycleTest(SemaCLITestCase):
         self.assertIn("(отключено)", plan)
 
 
+class RegistryStatsTest(SemaCLITestCase):
+    """Профиль рабочего шага фиксируется в задаче, а `finish` двигает статистику."""
+
+    def prepare(self, *, domain: str | None = None, stack: str = "python") -> str:
+        (self.target / "main.py").write_text("x = 1\n", encoding="utf-8")
+        args = ["new", "Сложить два числа", "--target", self.target, "--stack", stack]
+        if domain:
+            args += ["--domain", domain]
+        self.cli(*args)
+        task_id = self.only_task()
+        self.cli("configure", task_id, "--tests", "no", "--design", "none")
+        self.cli("criteria", "set", task_id, "--text", "код работает")
+        self.cli("criteria", "freeze", task_id)
+        return task_id
+
+    def state(self, task_id: str) -> dict:
+        path = self.root / "runs" / task_id / "state.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def stats(self, agent_id: str) -> dict | None:
+        path = self.root / "agents" / "registry.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for agent in data["agents"]:
+            if agent["id"] == agent_id:
+                return agent.get("stats")
+        return None
+
+    def test_worker_step_records_profile(self) -> None:
+        task_id = self.prepare()
+        state = self.state(task_id)
+        self.assertEqual(state["stage"], "worker")
+        self.assertEqual(state["agent"], "general-worker")
+        plan = (self.root / "runs" / task_id / "plan.md").read_text(encoding="utf-8")
+        self.assertIn("general-worker", plan)
+
+    def test_finish_ok_bumps_success(self) -> None:
+        task_id = self.prepare()
+        self.cli("finish", task_id, "ok")
+        self.assertEqual(
+            self.stats("general-worker"), {"runs": 1, "success": 1, "fail": 0}
+        )
+
+    def test_finish_fail_bumps_fail(self) -> None:
+        task_id = self.prepare()
+        self.cli("finish", task_id, "fail", expect=1)
+        self.assertEqual(
+            self.stats("general-worker"), {"runs": 1, "success": 0, "fail": 1}
+        )
+
+    def test_matched_profile_gets_stats(self) -> None:
+        prompt = "Роль: писать Python-код и тесты, минимальный диф, без секретов в логах.\n"
+        self.cli(
+            "registry", "add", "py-worker",
+            "--name", "Python-воркер",
+            "--domain", "programming",
+            "--stack", "python",
+            "--file", "-",
+            stdin=prompt,
+            expect=0,
+        )
+        task_id = self.prepare(domain="programming")
+        self.assertEqual(self.state(task_id)["agent"], "py-worker")
+        self.cli("finish", task_id, "ok")
+        self.assertEqual(self.stats("py-worker")["success"], 1)
+        self.assertEqual(self.stats("general-worker")["runs"], 0)
+
+
 if __name__ == "__main__":
     import unittest
 

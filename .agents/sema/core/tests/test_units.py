@@ -13,6 +13,7 @@ if str(CORE) not in sys.path:
 import expertise  # noqa: E402
 import registry  # noqa: E402
 import toolchain  # noqa: E402
+import workflow_defs as wf  # noqa: E402
 from state import next_action  # noqa: E402
 
 
@@ -281,6 +282,23 @@ class ToolchainTest(unittest.TestCase):
         self.assertNotIn("\n5\n", result)
 
 
+class StepAgentTest(unittest.TestCase):
+    def test_builtin_worker_and_tester(self) -> None:
+        self.assertEqual(wf.step_agent({"id": "worker", "kind": "worker"}), "sema-worker")
+        self.assertEqual(wf.step_agent({"id": "test_writer", "kind": "worker"}), "sema-tester")
+
+    def test_explicit_agent_wins(self) -> None:
+        step = {"id": "design", "kind": "review", "agent": "sema-designer"}
+        self.assertEqual(wf.step_agent(step), "sema-designer")
+
+    def test_custom_step_uses_own_agent(self) -> None:
+        self.assertEqual(wf.step_agent({"id": "migracija", "kind": "custom"}), "sema-migracija")
+
+    def test_orchestrator_has_no_agent(self) -> None:
+        step = {"id": "criteria", "kind": "orchestrator", "phase": "criteria"}
+        self.assertEqual(wf.step_agent(step), "")
+
+
 class NextActionTest(unittest.TestCase):
     def test_intake_needs_user(self) -> None:
         action = next_action({"stage": "intake", "flags": {"tests": None}, "id": "t"})
@@ -289,6 +307,17 @@ class NextActionTest(unittest.TestCase):
     def test_worker_mentions_context(self) -> None:
         action = next_action({"stage": "worker", "attempt": 2, "flags": {"tests": True}, "id": "t"})
         self.assertIn("context/attempt-2.md", action["action"])
+
+    def test_worker_mentions_chosen_profile(self) -> None:
+        action = next_action(
+            {"stage": "worker", "attempt": 1, "flags": {}, "id": "t", "agent": "godot-worker"}
+        )
+        self.assertIn("sema-worker", action["action"])
+        self.assertIn("agents/profiles/godot-worker.md", action["action"])
+
+    def test_worker_without_profile_has_no_profile_path(self) -> None:
+        action = next_action({"stage": "worker", "attempt": 1, "flags": {}, "id": "t"})
+        self.assertNotIn("agents/profiles/", action["action"])
 
     def test_linter_command(self) -> None:
         action = next_action({"stage": "linter", "flags": {"tests": True}, "id": "t"})
