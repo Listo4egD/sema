@@ -165,6 +165,38 @@ class RegistryStatsTest(SemaCLITestCase):
         self.assertEqual(self.stats("py-worker")["success"], 1)
         self.assertEqual(self.stats("general-worker")["runs"], 0)
 
+    def test_registry_match_pins_profile_to_task(self) -> None:
+        prompt = "Роль: писать Python-код и тесты, минимальный диф, без секретов в логах.\n"
+        self.cli(
+            "registry", "add", "py-worker",
+            "--name", "Python-воркер",
+            "--domain", "programming",
+            "--stack", "python",
+            "--file", "-",
+            stdin=prompt,
+            expect=0,
+        )
+        (self.target / "main.py").write_text("x = 1\n", encoding="utf-8")
+        self.cli(
+            "new", "Сложить два числа",
+            "--target", self.target, "--stack", "python", "--domain", "programming",
+        )
+        task_id = self.only_task()
+        out = self.cli(
+            "registry", "match",
+            "--domain", "programming", "--stack", "python", "--task", task_id,
+        )
+        self.assertIn("py-worker", out.stdout)
+        self.assertEqual(self.state(task_id)["agent"], "py-worker")
+
+        self.cli("configure", task_id, "--tests", "no", "--design", "none")
+        self.cli("criteria", "set", task_id, "--text", "код работает")
+        self.cli("criteria", "freeze", task_id)
+        self.assertEqual(self.state(task_id)["agent"], "py-worker")
+
+        self.cli("finish", task_id, "ok")
+        self.assertEqual(self.stats("py-worker")["success"], 1)
+
 
 if __name__ == "__main__":
     import unittest

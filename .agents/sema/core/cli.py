@@ -861,6 +861,10 @@ def cmd_registry(args) -> int:
             )
         return OK
     if args.action == "match":
+        task = None
+        if getattr(args, "task", None):
+            args.id = args.task
+            task = pick_task(args)
         agent = registry_mod.match(
             args.domain or "", args.stack or "", [item.strip() for item in (args.tags or "").split(",") if item.strip()]
         )
@@ -868,6 +872,9 @@ def cmd_registry(args) -> int:
             say("Подходящий профиль не найден — создай нового агента.")
             return FAIL
         say(f"{agent['id']} · {agent['name']} · профиль: {agent['profile']}")
+        if task is not None:
+            task.set_agent(agent["id"])
+            say("Профиль закреплён за задачей и попадёт в статистику после finish.")
         return OK
     body = read_input(args)
     entry = registry_mod.add(
@@ -1106,6 +1113,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--domain", default=None)
     p.add_argument("--stack", default=None)
     p.add_argument("--tags", default=None)
+    p.add_argument("--task", default=None)
     p.add_argument("--file", default="-")
     p.add_argument("--text", default=None)
     p.set_defaults(handler=cmd_registry)
