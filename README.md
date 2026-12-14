@@ -1,26 +1,28 @@
 # SEMA
 
-Самообучающаяся мультиагентная система для работы с кодовой базой из OpenCode 2 и Claude Code.
+[English](README.md) · [Русский](README.ru.md)
 
-- Ядро: `.agents/sema/` (Python 3.10+, без внешних зависимостей)
-- Агенты: `.opencode/agents/`, `.claude/agents/`
-- Документация: [`.agents/sema/docs/README.md`](.agents/sema/docs/README.md)
-- Архитектура: [`.agents/sema/docs/ARCHITECTURE.md`](.agents/sema/docs/ARCHITECTURE.md)
+A self-learning multi-agent system for working with a codebase from OpenCode 2 and Claude Code.
 
-## Быстрый старт
+- Core: `.agents/sema/` (Python 3.10+, no external dependencies)
+- Agents: `.opencode/agents/`, `.claude/agents/`
+- Documentation: [`.agents/sema/docs/README.md`](.agents/sema/docs/README.md)
+- Architecture: [`.agents/sema/docs/ARCHITECTURE.md`](.agents/sema/docs/ARCHITECTURE.md)
+
+## Quick start
 
 ```powershell
 cd D:\Projects\AgentsSystem\.agents\sema
 .\sema.cmd install D:\Projects\myapp
 ```
 
-Затем в OpenCode 2 или Claude Code:
+Then, in OpenCode 2 or Claude Code:
 
 ```
-/sema Добавь REST API для заказов на PHP
+/sema Add a REST API for orders in PHP
 ```
 
-## Проверка
+## Checks
 
 ```bat
 python -m unittest discover -s .agents/sema/core/tests -t .agents/sema/core/tests

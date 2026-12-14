@@ -1,136 +1,138 @@
-# SEMA — архитектура
+# SEMA — Architecture
 
-## Принципы
+[English](ARCHITECTURE.md) · [Русский](ARCHITECTURE.ru.md)
 
-1. **Разделение решений и исполнения.** LLM решает, что делать; ядро детерминированно
-   фиксирует состояние, запускает проверки и пишет артефакты.
-2. **Состояние — на диске.** `state.json` и `plan.md` пишет только ядро. Прерванная сессия
-   продолжается с того же места.
-3. **Стерильный контекст.** Воркер, тестер, аудитор и библиотекарь запускаются как субагенты
-   с чистым контекстом и получают только пути к нужным файлам.
-4. **Детерминированный отбор.** Ментор не читает всю библиотеку: сначала `expertise/index.md`,
-   затем 1–3 файла по домену, стеку и тегам.
-5. **Изолированная история.** Всё, что делает система, версионируется в её собственном git.
+## Principles
 
-## Карта каталогов
+1. **Separation of decisions and execution.** The LLM decides what to do; the core deterministically
+   records state, runs checks and writes artifacts.
+2. **State on disk.** Only the core writes `state.json` and `plan.md`. An interrupted session
+   continues from the same place.
+3. **Sterile context.** The worker, tester, auditor and librarian run as subagents
+   with clean context and receive only paths to the files they need.
+4. **Deterministic selection.** The mentor does not read the whole library: first `expertise/index.md`,
+   then 1–3 files by domain, stack and tags.
+5. **Isolated history.** Everything the system does is versioned in its own git.
+
+## Directory map
 
 ```
 .agents/sema/
-├── core/            ядро (Python stdlib): cli, state, workflow, workflow_defs,
+├── core/            core (Python stdlib): cli, state, workflow, workflow_defs,
 │                    policy, parallel, expertise, registry, toolchain, snapshots,
 │                    reports, install, analyze + hooks/ + tests/
-├── expertise/       библиотека знаний: index.md + programming/ testing/ design/
+├── expertise/       knowledge library: index.md + programming/ testing/ design/
 ├── agents/          registry.json + profiles/*.md
-├── workflows/       пользовательские воркфлоу + active.json
-├── policy/          defaults.json (жёсткие исключения) + project.json (свои)
-├── adapters/        агенты, команды и плагин-хук для OpenCode 2 и Claude Code
-├── runs/<ид>/       артефакты задачи
-├── docs/            эта документация
-├── config.json      лимиты, таймауты, образы песочницы
-└── sema / sema.cmd  лаунчеры
+├── workflows/       custom workflows + active.json
+├── policy/          defaults.json (hard exclusions) + project.json (custom)
+├── adapters/        agents, commands and policy hook plugin for OpenCode 2 and Claude Code
+├── runs/<id>/       task artifacts
+├── docs/            this documentation
+├── config.json      limits, timeouts, sandbox images
+└── sema / sema.cmd  launchers
 ```
 
-## Маршрутизация и воркфлоу
+## Routing and workflows
 
-Маршрут выбирается детерминированно (`core/routing.py`) по тексту задачи и стеку:
-ключевые слова и признаки риска, без вызова модели. Это экономит токены и не даёт
-ментору «изобретать» шаги. Набор маршрутов фиксирован (`core/workflow_defs.py → PRESET_SPECS`):
+The route is selected deterministically (`core/routing.py`) from the task text and stack:
+keywords and risk signals, without a model call. This saves tokens and prevents the
+mentor from "inventing" steps. The set of routes is fixed (`core/workflow_defs.py → PRESET_SPECS`):
 
-| Маршрут | Признаки | Дополнительные шаги | Бюджет |
+| Route | Signals | Additional steps | Budget |
 |---|---|---|---|
-| `tiny` | мелкая локальная правка | — | 2 попытки, 40 строк |
-| `feature` | по умолчанию, обычная доработка | — | 3 попытки, 80 строк |
-| `design` | UI/UX, интерфейс, макет | `design`, `design_review` | 3 попытки, 80 строк |
-| `app` | новый проект, несколько слоёв | `architect`, `design_review` | 4 попытки, 120 строк |
-| `risky` | доступ, платежи, секреты, миграции | `security_design`, `architect`, `design_review`, `security_review` | 5 попыток, 120 строк |
+| `tiny` | small local edit | — | 2 attempts, 40 lines |
+| `feature` | default, regular enhancement | — | 3 attempts, 80 lines |
+| `design` | UI/UX, interface, mockup | `design`, `design_review` | 3 attempts, 80 lines |
+| `app` | new project, multiple layers | `architect`, `design_review` | 4 attempts, 120 lines |
+| `risky` | access, payments, secrets, migrations | `security_design`, `architect`, `design_review`, `security_review` | 5 attempts, 120 lines |
 
-Риск нельзя понизить: сработавший признак `risky` фиксирует маршрут, а смена
-воркфлоу на вариант без security-шага отклоняется. ИД `default`, `tiny`,
-`feature`, `design`, `app`, `risky` зарезервированы за системными маршрутами.
-Неизвестная задача → `feature`. Документация распознаётся до UI/APP:
-`документац`, `docs/`, `README`, `changelog` не эскалируют маршрут, но явное
-UI-действие и риск сохраняют приоритет. `new --auto` использует маршрут, `new --workflow` —
-явный воркфлоу; флаги взаимоисключающие. Обычный `new` берёт активный воркфлоу.
+Risk cannot be lowered: a fired `risky` signal fixes the route, and changing
+the workflow to a variant without a security step is rejected. IDs `default`, `tiny`,
+`feature`, `design`, `app`, `risky` are reserved for system routes.
+An unknown task → `feature`. Documentation is recognized before UI/APP:
+`документац`, `docs/`, `README`, `changelog` do not escalate the route, but an explicit
+UI action and risk keep priority. `new --auto` uses the route, `new --workflow` —
+an explicit workflow; the flags are mutually exclusive. A regular `new` takes the active workflow.
 
-Шаги задачи описываются воркфлоу, а не жёстким списком в коде. Встроенный
-`default` повторяет классический линейный цикл:
+Task steps are described by a workflow, not by a hardcoded list in the code. The built-in
+`default` repeats the classic linear cycle:
 
-| Шаг | Тип | Кто действует | Результат |
+| Step | Type | Who acts | Result |
 |---|---|---|---|
-| `intake` | оркестратор | ментор + пользователь | флаги: тесты, дизайн, стек, песочница |
-| `criteria` | оркестратор | ментор + пользователь | `acceptance.md` + хеш (заморозка) |
-| `worker` | воркер | субагент-воркер | изменения в целевом проекте |
-| `linter` | проверка | ядро | `reports/lint-N.md`, pass/fail/infra/skipped |
-| `test_writer` | воркер | субагент-тестер | тесты по критериям |
-| `test_runner` | проверка | ядро | `reports/tests-N.md` |
-| `report` | оркестратор | ментор + пользователь | решение: принять / дорабатывать |
-| `audit` | ревью | субагент-аудитор | `reports/audit.md` + вердикт |
-| `knowledge` | оркестратор | субагент-библиотекарь | правила в `expertise/` |
-| `done` | оркестратор | — | итог задачи |
+| `intake` | orchestrator | mentor + user | flags: tests, design, stack, sandbox |
+| `criteria` | orchestrator | mentor + user | `acceptance.md` + hash (freeze) |
+| `worker` | worker | worker subagent | changes in the target project |
+| `linter` | check | core | `reports/lint-N.md`, pass/fail/infra/skipped |
+| `test_writer` | worker | tester subagent | tests by criteria |
+| `test_runner` | check | core | `reports/tests-N.md` |
+| `report` | orchestrator | mentor + user | decision: accept / rework |
+| `audit` | review | auditor subagent | `reports/audit.md` + verdict |
+| `knowledge` | orchestrator | librarian subagent | rules in `expertise/` |
+| `done` | orchestrator | — | task summary |
 
-Шаги проектирования — только чтение. Их результат ментор сохраняет через
-`report add --section design|design-review|architecture|threat-model|security-review`,
-файлы лежат в `runs/<ид>/reports/` и инжектируются в контекст реализатора при `slice`.
+Design steps are read-only. The mentor saves their result through
+`report add --section design|design-review|architecture|threat-model|security-review`;
+files live in `runs/<id>/reports/` and are injected into the implementer's context on `slice`.
 
-Пользователь может создать свой воркфлоу одной строкой в любом формате:
+The user can create a custom workflow in one line in any format:
 
 ```
-workflow set --name "Строгий" --text "анализ -> правка кода -> линтер -> тесты -> ревью -> безопасность"
+workflow set --name "Strict" --text "analysis -> code edit -> linter -> tests -> review -> security"
 ```
 
-Разделители — `->`, `→`, запятая, точка с запятой или перевод строки. Ядро
-распознаёт типы шагов по словам (анализ, ревью, линтер, тесты, безопасность,
-документация), **само добавляет системные шаги** `intake/criteria` в начало и
-`report/audit/knowledge/done` в конец и генерирует недостающих субагентов.
+Separators are `->`, `→`, comma, semicolon or newline. The core recognizes step
+types by words (analysis, review, linter, tests, security, documentation), **adds system steps
+itself**: `intake/criteria` at the start and `report/audit/knowledge/done` at the end,
+and generates missing subagents.
 
-Задача получает **снимок** воркфлоу при создании (`state.json → workflow`), поэтому
-изменение активного воркфлоу не ломает идущие задачи. Смена воркфлоу у задачи
-разрешена только до первого рабочего шага; принудительно — `workflow apply <ид> <имя> --force`
-с предупреждением.
+A task receives a **snapshot** of the workflow when created (`state.json → workflow`), so
+changing the active workflow does not break running tasks. Changing a task workflow is
+allowed only before the first working step; forced with `workflow apply <id> <name> --force`
+and a warning.
 
-Переходы вычисляются по списку шагов: разрешён текущий или следующий шаг
-(`workflow_defs.next_step`). Недопустимый переход — ошибка. Провал линтера или
-тестов оставляет стадию на месте и требует `retry` с патчем. Запись аудита без
-`--verdict ok|fail` отклоняется: молчаливого аудита без вердикта нет. `infra_error`
-переводит задачу в `blocked`.
+Transitions are computed from the step list: the current or the next step is allowed
+(`workflow_defs.next_step`). An invalid transition is an error. A linter or test failure
+leaves the stage in place and requires `retry` with a patch. Writing an audit without
+`--verdict ok|fail` is rejected: there is no silent audit without a verdict. `infra_error`
+moves the task to `blocked`.
 
-## Параллельный режим (v1)
+## Parallel mode (v1)
 
-Перед первым рабочим шагом ментор спрашивает: последовательно (по умолчанию) или
-параллельно. Решение фиксируется в `state.json → execution`:
+Before the first working step, the mentor asks: sequential (default) or
+parallel. The decision is recorded in `state.json → execution`:
 
 ```json
-{"mode": "parallel", "decided": true, "plan": {"path": "runs/<ид>/parallel-plan.md", "stages": [...]}}
+{"mode": "parallel", "decided": true, "plan": {"path": "runs/<id>/parallel-plan.md", "stages": [...]}}
 ```
 
-- Параллельно разрешены **только шаги чтения**: анализ, линтер, тесты, ревью, безопасность.
-- Запись кода всегда последовательна: два воркера не правят проект одновременно.
-- План задаётся человеком: `parallel plan <ид> --file -` (минимум 2 пункта).
-- Без плана ядро принудительно выбирает `sequential` и сообщает причину.
-- `parallel ready <ид>` показывает, что хост может запустить одновременно.
+- **Only read-only steps** may run in parallel: analysis, linter, tests, review, security.
+- Code writing is always sequential: two workers never edit the project at the same time.
+- The plan is provided by a human: `parallel plan <id> --file -` (at least 2 items).
+- Without a plan, the core forces `sequential` and reports the reason.
+- `parallel ready <id>` shows what the host can start simultaneously.
 
-## Политика исключений
+## Exclusion policy
 
-`policy/defaults.json` — жёсткий список секретов: `.env`, ключи и сертификаты,
-SSH/GPG, облачные конфиги, токены пакетных менеджеров, `appsettings*.json`,
+`policy/defaults.json` — the hard list of secrets: `.env`, keys and certificates,
+SSH/GPG, cloud configs, package manager tokens, `appsettings*.json`,
 `google-services.json`, `terraform.tfvars`, `export_presets.cfg`, `.git/config`,
-БД-файлы и т.п. Разрешены только безопасные примеры (`*.env.example`, `*.pub`).
+database files, etc. Only safe examples (`*.env.example`, `*.pub`) are allowed.
 
-Эффективная политика = `defaults.json` ∪ `policy/project.json` ∪ `runs/<ид>/policy.json`.
-Все пути трактуются относительно **корня проекта**; выход выше корня запрещён.
-Задачные исключения задаются относительно `--target` и не могут выйти за корень.
+Effective policy = `defaults.json` ∪ `policy/project.json` ∪ `runs/<id>/policy.json`.
+All paths are treated relative to the **project root**; escaping above the root is forbidden.
+Task exclusions are set relative to `--target` and cannot escape the root.
 
-Проверки работают на трёх уровнях:
+Checks work at three levels:
 
-1. **ядро** — `policy.is_denied` в анализе, снапшотах, срезах контекста;
-2. **OpenCode** — правила `read`/`edit` + плагин `.opencode/plugins/sema-policy`;
-3. **Claude Code** — deny-правила `settings.json` + `PreToolUse`-хук.
+1. **core** — `policy.is_denied` in analysis, snapshots, context slices;
+2. **OpenCode** — `read`/`edit` rules + the `.opencode/plugins/sema-policy` plugin;
+3. **Claude Code** — `settings.json` deny rules + a `PreToolUse` hook.
 
-## Данные
+## Data
 
-**`runs/<ид>/task.json`** — неизменяемый вход: заголовок, домен, стек, цель, флаги.
+**`runs/<id>/task.json`** — immutable input: title, domain, stack, target, flags.
 
-**`runs/<ид>/state.json`** — машиночитаемое состояние:
+**`runs/<id>/state.json`** — machine-readable state:
 
 ```json
 {
@@ -140,7 +142,7 @@ SSH/GPG, облачные конфиги, токены пакетных мене
   "attempt": 2,
   "max_attempts": 3,
   "flags": {"tests": true, "design": "none", "sandbox": "auto"},
-  "workflow": {"id": "default", "title": "Стандартный", "steps": [...]},
+  "workflow": {"id": "default", "title": "Standard", "steps": [...]},
   "execution": {"mode": "sequential", "decided": true, "plan": null},
   "agent": "php-backend",
   "acceptance_hash": "sha256:…",
@@ -148,147 +150,147 @@ SSH/GPG, облачные конфиги, токены пакетных мене
 }
 ```
 
-**`runs/<ид>/plan.md`** — человекочитаемое представление: чек-лист стадий, заметки, история,
-следующее действие. Перегенерируется при каждом изменении состояния.
+**`runs/<id>/plan.md`** — human-readable representation: stage checklist, notes, history,
+next action. Regenerated on every state change.
 
-**`runs/<ид>/acceptance.md`** — критерии приёмки. После `criteria freeze` хеш фиксируется:
-менять критерии задним числом нельзя.
+**`runs/<id>/acceptance.md`** — acceptance criteria. After `criteria freeze` the hash is fixed:
+criteria cannot be changed retroactively.
 
-**`expertise/index.md`** — карта библиотеки: `id | домен | стек | теги | файл | о чём`.
-Каждый файл экспертизы содержит два раздела: `## 👍 Практики` и `## 👎 Анти-паттерны`.
-Правило несёт провенанс: `` `← <ид задачи>, <дата>, вес N` ``. Повторный урок повышает вес.
+**`expertise/index.md`** — library map: `id | domain | stack | tags | file | about`.
+Each expertise file has two sections: `## 👍 Practices` and `## 👎 Anti-patterns`.
+A rule carries provenance: `` `← <task id>, <date>, weight N` ``. A repeated lesson increases its weight.
 
-У файла экспертизы есть потолок (`expertise_max_rules`, `expertise_max_bytes`). Потолок
-не ломает обучение: при слиянии ядро вытесняет наименее ценные правила — сначала не-seed,
-затем с меньшим весом, затем самые старые — и дописывает их в `expertise/.archive/<файл>`.
-Архив не индексируется и в контекст не попадает, но остаётся в репозитории системы.
-`knowledge check` предупреждает при заполнении от 90%, `knowledge compact --target <файл>`
-уплотняет файл заранее или вручную.
+An expertise file has a ceiling (`expertise_max_rules`, `expertise_max_bytes`). The ceiling
+does not break learning: on merge the core evicts the least valuable rules — first non-seed,
+then lower weight, then oldest — and appends them to `expertise/.archive/<file>`.
+The archive is not indexed and does not enter context, but stays in the system repository.
+`knowledge check` warns at 90% fill, `knowledge compact --target <file>`
+compacts the file in advance or manually.
 
-**`agents/registry.json`** — профили воркеров: домен, стек, теги, путь к промпту, статистика.
-Матчинг детерминированный по домену/стеку/тегам. Ментор проверяет реестр перед каждой
-задачей и при смене характера работы; при промахе создаёт новый профиль после
-подтверждения, а не переиспользует неподходящий. При входе в рабочий шаг ядро
-запоминает профиль в `state.json` (`agent`): явный агент шага, иначе результат
-матчинга по домену и стеку. Ментор может закрепить выбор явно:
-`registry match ... --task <ид>`. `finish` обновляет статистику этого профиля
-(`runs`, `success`, `fail`), поэтому реестр показывает реальную загрузку воркеров.
-Домен — класс работы (`programming`, `testing`, `design`, `project`), стек —
-конкретная технология (`godot`, `gdscript`, `python`). Профиль из смежного домена
-участвует в матчинге, только если совпал стек или тег: узкая метка домена
-не прячет специализированного воркера от профильной задачи.
-Профили пишущих и архитектурных
-ролей обязаны содержать раздел «Безопасная разработка»; читающие — границы чтения
-и критерии находок. Профиль может усиливать правила стека, но не ослаблять их.
+**`agents/registry.json`** — worker profiles: domain, stack, tags, prompt path, statistics.
+Matching is deterministic by domain/stack/tags. The mentor checks the registry before every
+task and when the nature of work changes; on a miss it creates a new profile after
+confirmation instead of reusing an unsuitable one. When entering a working step, the core
+remembers the profile in `state.json` (`agent`): an explicit step agent, otherwise the result
+of matching by domain and stack. The mentor can pin the choice explicitly:
+`registry match ... --task <id>`. `finish` updates this profile's statistics
+(`runs`, `success`, `fail`), so the registry shows the real worker load.
+A domain is a class of work (`programming`, `testing`, `design`, `project`), a stack is
+a specific technology (`godot`, `gdscript`, `python`). A profile from an adjacent domain
+participates in matching only if the stack or tag matches: a narrow domain label
+does not hide a specialized worker from a profile task.
+Profiles of writing and architecture
+roles must contain a "Secure development" section; read-only roles — reading boundaries
+and finding criteria. A profile may strengthen stack rules, but not weaken them.
 
-## Снапшоты и git
+## Snapshots and git
 
-- `snapshot` копирует файлы целевого проекта в `runs/<ид>/snapshots/attempt-N/`
-  (исключая `.git`, `.agents`, `node_modules`, `vendor`, а также всё, что запрещено политикой)
-  и коммитит в репозиторий системы.
-- `rollback` восстанавливает файлы из манифеста; `--clean` удаляет лишние.
-- `fork` создаёт новую задачу со снапшота указанной попытки.
-- Гит проекта пользователя не затрагивается никогда.
+- `snapshot` copies target project files to `runs/<id>/snapshots/attempt-N/`
+  (excluding `.git`, `.agents`, `node_modules`, `vendor`, and anything forbidden by policy)
+  and commits to the system repository.
+- `rollback` restores files from the manifest; `--clean` deletes extra files.
+- `fork` creates a new task from the snapshot of the specified attempt.
+- The user's project git is never touched.
 
-## Песочница и проверки
+## Sandbox and checks
 
-`toolchain.py` определяет стек по маркерам проекта и собирает команды только из доступных
-инструментов:
+`toolchain.py` determines the stack by project markers and assembles commands only from available
+tools:
 
-| Стек | Линтеры | Тесты |
+| Stack | Linters | Tests |
 |---|---|---|
-| python | `compileall`, `ruff`, `mypy` (если есть) | `pytest` или `unittest` |
-| php | `php -l` по файлам | `phpunit`, `artisan test` |
+| python | `compileall`, `ruff`, `mypy` (if present) | `pytest` or `unittest` |
+| php | `php -l` per file | `phpunit`, `artisan test` |
 | js/ts | `tsc --noEmit`, `eslint` | `npm test` |
 | go | `gofmt -l`, `go vet` | `go test ./...` |
 | rust | `cargo check` | `cargo test` |
-| godot | `godot --headless --quit` (если есть бинарь) | `gut`, если установлен `addons/gut` |
+| godot | `godot --headless --quit` (if the binary exists) | `gut`, if `addons/gut` is installed |
 
-Режим `auto`: docker, если демон запущен и для стека задан образ; иначе `subprocess`
-с таймаутом. Ошибка запуска инструмента классифицируется как `infra`, а не как провал кода.
-Команды не читают пути, запрещённые политикой (например, `php -l` пропускает секреты).
+Mode `auto`: docker if the daemon is running and an image is configured for the stack; otherwise
+`subprocess` with a timeout. A tool launch error is classified as `infra`, not as a code failure.
+Commands do not read paths forbidden by policy (for example, `php -l` skips secrets).
 
-## Гарантии установки
+## Installation guarantees
 
-`install` пишет только в `<проект>/.agents/sema` и в перечисленные выше файлы хостов.
-Исходники проекта, `.git` проекта и `.gitignore` не изменяются.
+`install` writes only to `<project>/.agents/sema` and to the host files listed above.
+Project sources, the project `.git` and `.gitignore` are not modified.
 
-- Новая версия собирается во временном каталоге и подменяет старую только после
-  успешного копирования; при ошибке прежняя система остаётся.
-- Перед разбором старого каталога проверяется, что все сохраняемые файлы читаются.
-  Если нет (например, файлы созданы другим пользователем), установка отменяется
-  и проект не меняется — с перечнем недоступных путей.
-- Откат возвращает сохранённые пути переименованием, поэтому работает и для
-  файлов «только чтение» и для объектов `.git`.
-- `--force` сохраняет `runs/`, `workflows/`, `policy/project.json`, `expertise/`,
-  `agents/registry.json`, `config.json`, `backups/`, а также пользовательские файлы
-  внутри `.agents/sema`, которых нет в поставке. Профили, которых нет в свежей
-  поставке, сохраняются; системные профили обновляются, их прежняя версия уходит
-  в `backups/<время>/profiles/`.
-- Перезаписываемые файлы хостов копируются в `.agents/sema/backups/<время>/hosts/`.
-- Невалидный `.claude/settings.json`, символические ссылки в `.agents`, пересечение
-  источника и цели и установка в корень диска отклоняются.
-- `git_commit` работает только при наличии собственного `.git` системы и никогда
-  не коммитит в родительский репозиторий проекта.
+- A new version is assembled in a temporary directory and replaces the old one only after
+  successful copying; on error the previous system remains.
+- Before dismantling the old directory, the installer verifies that all preserved files are readable.
+  If not (for example, files were created by another user), installation is cancelled
+  and the project is unchanged — with a list of inaccessible paths.
+- Rollback returns preserved paths by renaming, so it also works for
+  read-only files and `.git` objects.
+- `--force` preserves `runs/`, `workflows/`, `policy/project.json`, `expertise/`,
+  `agents/registry.json`, `config.json`, `backups/`, as well as user files
+  inside `.agents/sema` that are not part of the distribution. Profiles absent from the fresh
+  distribution are preserved; system profiles are updated, their previous version goes
+  to `backups/<time>/profiles/`.
+- Overwritten host files are copied to `.agents/sema/backups/<time>/hosts/`.
+- Invalid `.claude/settings.json`, symbolic links in `.agents`, overlapping source and
+  destination, and installation into a drive root are rejected.
+- `git_commit` works only when the system has its own `.git` and never
+  commits to the parent project repository.
 
-## Интеграция с хостами
+## Host integration
 
-`.agents/sema/adapters/` — источник правды. `install` копирует:
+`.agents/sema/adapters/` is the source of truth. `install` copies:
 
 - OpenCode 2: `.opencode/agents/sema-{mentor,worker,tester,auditor,librarian}.md`,
   `.opencode/commands/sema.md`, `.opencode/skills/sema/SKILL.md`,
-  плагин `.opencode/plugins/sema-policy/`;
+  the `.opencode/plugins/sema-policy/` plugin;
 - Claude Code: `.claude/agents/sema-{worker,tester,auditor,librarian}.md`,
-  `.claude/commands/sema.md` (протокол ментора живёт в команде, т.к. главная сессия — основная),
+  `.claude/commands/sema.md` (the mentor protocol lives in the command, because the main session is primary),
   `.claude/skills/sema/SKILL.md`.
 
-Права задаются в адаптерах: ментор и аудитор не могут править файлы, воркер и тестер
-пишут, а линтеры и тесты запускает только ядро. Ментор не обходит запрет через
-shell: любая запись — через задачу и воркера, даже для документов и промптов.
-Отказ `write`/`edit` у ментора — ожидаемая граница роли, а не ошибка прав.
-В шаблоны агентов подставляются
-правила политики (`{{SEMA_POLICY_RULES}}`), а в команду и скиллы — статическая справка
-(`{{SEMA_HELP}}`) и напоминание о границе Python (`{{SEMA_OFFLINE}}`). Поэтому справку
-и описание системы хост выводит сам, не запуская CLI.
+Permissions are set in the adapters: the mentor and auditor cannot edit files, the worker and tester
+write, and only the core runs linters and tests. The mentor does not bypass the ban through
+shell: any write goes through a task and a worker, even for documents and prompts.
+`write`/`edit` being denied for the mentor is an expected role boundary, not a permissions error.
+Agent templates are filled with
+policy rules (`{{SEMA_POLICY_RULES}}`), and the command and skills receive static help
+(`{{SEMA_HELP}}`) and a Python boundary reminder (`{{SEMA_OFFLINE}}`). Therefore the host
+prints help and the system description itself, without starting the CLI.
 
-Пользователь работает только через `/sema` или обычный текст. CLI и Python —
-внутренний слой: их вызывают ментор и субагенты, а не пользователь.
+The user works only through `/sema` or plain text. CLI and Python are
+an internal layer: they are called by the mentor and subagents, not by the user.
 
-Правила в конфиге — только декларация. Реальная блокировка:
+Rules in the config are only a declaration. The real blocking:
 
-- **OpenCode 2** — плагин `.opencode/plugins/sema-policy/` на `permission.hook("evaluate")`
-  ставит `effect: deny` с причиной, а `tool.hook("execute.before")` дополнительно
-  не даёт запустить инструмент (read/write/edit/patch/grep/glob/list/shell,
-  external_directory); оба вызывают `core/hooks/guard.py`. Для OpenCode 1 остаётся
-  совместимый `tool.execute.before`;
-- **Claude Code** — `settings.json` получает deny-правила `Read/Edit` и
-  `PreToolUse`-хук; при запрете хук пишет причину в stderr и завершается кодом 2.
+- **OpenCode 2** — the `.opencode/plugins/sema-policy/` plugin on `permission.hook("evaluate")`
+  sets `effect: deny` with a reason, and `tool.hook("execute.before")` additionally
+  prevents the tool from running (read/write/edit/patch/grep/glob/list/shell,
+  external_directory); both call `core/hooks/guard.py`. For OpenCode 1 a compatible
+  `tool.execute.before` remains;
+- **Claude Code** — `settings.json` receives `Read/Edit` deny rules and a
+  `PreToolUse` hook; on a ban the hook writes the reason to stderr and exits with code 2.
 
-Конфиги хостов обновляются с резервной копией в `backups/<время>/`; чужие настройки
-сохраняются. `policy sync` переписывает правила и хуки в любой момент.
+Host configs are updated with a backup in `backups/<time>/`; foreign settings
+are preserved. `policy sync` rewrites rules and hooks at any time.
 
-## Расширение
+## Extension
 
-- **Новый домен/стек:** `init` создаёт файл в `expertise/` по факту проекта; вручную — добавь
-  файл и строку в `index.md`.
-- **Профиль проекта:** `init` анализирует проект детерминированно (без LLM) и создаёт
-  `expertise/project.md`, `expertise/testing/<стек>.md` и, если файла стека нет,
-  `expertise/programming/<стек>.md`. Домен `project` всегда добавляется в срез контекста.
-- **Новый линтер/тест:** допиши правило в `core/toolchain.py` (наличие инструмента проверяется
-  автоматически).
-- **Новый воркфлоу:** `workflow set --name "<имя>" --file -`; ядро сгенерирует недостающих
-  субагентов и сохранит снимок в каждой новой задаче.
-- **Новый тип шага:** добавь `kind`/`phase` в `core/workflow_defs.py` и обработку в
+- **New domain/stack:** `init` creates a file in `expertise/` based on the project; manually — add a
+  file and a row to `index.md`.
+- **Project profile:** `init` analyzes the project deterministically (without an LLM) and creates
+  `expertise/project.md`, `expertise/testing/<stack>.md` and, if the stack file is missing,
+  `expertise/programming/<stack>.md`. The `project` domain is always added to the context slice.
+- **New linter/test:** add a rule in `core/toolchain.py` (tool availability is checked
+  automatically).
+- **New workflow:** `workflow set --name "<name>" --file -`; the core generates missing
+  subagents and saves a snapshot in each new task.
+- **New step type:** add `kind`/`phase` in `core/workflow_defs.py` and handling in
   `state.next_action`, `workflow.validate`.
-- **Новое исключение:** `policy add <путь>` (проект) или `policy add <путь> --task <ид>`;
-  затем `policy sync`, чтобы обновить хуки хостов.
-- **Новый профиль агента:** `registry add` или через субагента-ментора.
-- **Другая модель:** ничего менять не нужно — модель задаётся в конфигурации хоста.
+- **New exclusion:** `policy add <path>` (project) or `policy add <path> --task <id>`;
+  then `policy sync` to update host hooks.
+- **New agent profile:** `registry add` or through the mentor subagent.
+- **Different model:** nothing needs to change — the model is set in the host configuration.
 
-## Ограничения v1
+## v1 limitations
 
-- Параллелизм только для шагов чтения; запись кода — всегда последовательна.
-- Нет автоматического скриншот-тестирования (режим `manual`: скриншот прикрепляет пользователь;
-  `auto` зарезервирован).
-- Docker-режим работает, но образы для стеков задаются вручную в `config.json`.
-- Политика проверяет пути и команды; она не анализирует содержимое файлов на секреты.
+- Parallelism only for read-only steps; code writing is always sequential.
+- No automatic screenshot testing (`manual` mode: the user attaches a screenshot;
+  `auto` is reserved).
+- Docker mode works, but images for stacks are configured manually in `config.json`.
+- The policy checks paths and commands; it does not analyze file contents for secrets.

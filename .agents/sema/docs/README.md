@@ -1,213 +1,216 @@
-# SEMA — руководство пользователя
+# SEMA — User Guide
 
-SEMA — самообучающаяся мультиагентная система для выполнения задач в кодовой базе.
-Работает из интерфейса **OpenCode 2** и **Claude Code**, не требует API-ключей
-(модель предоставляет хост) и не имеет внешних зависимостей Python.
+[English](README.md) · [Русский](README.ru.md)
 
-## Требования
+SEMA is a self-learning multi-agent system for performing tasks in a codebase.
+It runs from the **OpenCode 2** and **Claude Code** interfaces, requires no API keys
+(the host provides the model) and has no external Python dependencies.
+
+## Requirements
 
 - Python 3.10+ (Windows, Linux, macOS)
-- git — желательно: даёт версионирование знаний и снапшоты попыток
-- docker — опционально: включается автоматически, если демон запущен
+- git — recommended: it provides knowledge versioning and attempt snapshots
+- docker — optional: enabled automatically when the daemon is running
 
-## Установка
+## Installation
 
-Установка — единственный шаг, который выполняется из терминала. Дальше вся работа
-идёт из OpenCode 2 или Claude Code через `/sema`; Python и CLI пользователю
-запускать не нужно.
+Installation is the only step performed from a terminal. After that, all work
+happens in OpenCode 2 or Claude Code through `/sema`; the user does not need to
+run Python or the CLI.
 
-Из каталога с системой (PowerShell требует `.\` перед именем файла):
+From the system directory (PowerShell requires `.\` before the file name):
 
 ```powershell
 .\sema.cmd install D:\Projects\myapp
 ```
 
-Если запускаешь из `cmd.exe`, префикс не нужен: `sema.cmd install D:\Projects\myapp`.
+If you run it from `cmd.exe`, the prefix is not needed: `sema.cmd install D:\Projects\myapp`.
 
-Launcher ищет рабочий Python (`python`, `py`, `python3`). Если интерпретатор
-нестандартный, задай `SEMA_PYTHON` — тогда перебор не выполняется:
-`$env:SEMA_PYTHON = "C:\Python312\python.exe"`. На Windows дочерние процессы
-SEMA (git, линтеры, тесты, docker, проверка политики) запускаются скрыто, без
-мелькающих консольных окон.
+The launcher looks for a working Python (`python`, `py`, `python3`). If your
+interpreter is non-standard, set `SEMA_PYTHON` — then no probing is performed:
+`$env:SEMA_PYTHON = "C:\Python312\python.exe"`. On Windows, SEMA child processes
+(git, linters, tests, docker, policy checks) run hidden, without console windows
+flashing on screen.
 
-На Linux/macOS:
+On Linux/macOS:
 
 ```sh
 sh sema install ~/projects/myapp
 ```
 
-Что произойдёт:
+What happens:
 
-- создастся `D:\Projects\myapp\.agents\sema\` — сама система **со своим git-репозиторием**;
-- в проект добавятся агенты: `.opencode/agents/sema-*.md`, `.claude/agents/sema-*.md`, команда `/sema`;
-- добавятся скиллы `.opencode/skills/sema/SKILL.md` и `.claude/skills/sema/SKILL.md` —
-  их можно загрузить и без команды, когда речь идёт о SEMA;
-- справка по командам встроена в агентов, команду и скиллы: `/sema --help` отвечает хост,
-  Python для этого не запускается;
-- добавятся правила и хуки политики исключений: плагин `.opencode/plugins/sema-policy/`
-  и `.claude/settings.json` (с резервной копией прежних настроек);
-- гит проекта не меняется — `.gitignore` система **не трогает**, только печатает напоминание.
-- все коммиты система делает только в свой git (`.agents/sema/.git`), а не в git проекта.
+- `D:\Projects\myapp\.agents\sema\` is created — the system itself, **with its own git repository**;
+- agents are added to the project: `.opencode/agents/sema-*.md`, `.claude/agents/sema-*.md`, and the `/sema` command;
+- skills are added: `.opencode/skills/sema/SKILL.md` and `.claude/skills/sema/SKILL.md` —
+  they can be loaded without the command whenever the conversation is about SEMA;
+- command help is embedded in the agents, command and skills: `/sema --help` is answered by the host,
+  Python is not started for this;
+- exclusion policy rules and hooks are added: the `.opencode/plugins/sema-policy/` plugin
+  and `.claude/settings.json` (with a backup of the previous settings);
+- the project git is not modified — the system **does not touch** `.gitignore`, it only prints a reminder;
+- all commits are made only to the system git (`.agents/sema/.git`), never to the project git.
 
-Добавь в `.gitignore` проекта строки, которые вывела установка (это решение пользователя).
+Add the lines printed by the installation to the project's `.gitignore` (this is the user's decision).
 
-## Анализ проекта (первый шаг после установки)
+## Project analysis (the first step after installation)
 
 ```
 /sema init
 ```
 
-Система прочитает проект и покажет короткую сводку: стек и версия, фреймворк, менеджер
-зависимостей, тесты и команда запуска, линтеры, структура, точки входа, инфраструктура.
-Ниже — что предлагается создать:
+The system reads the project and prints a short summary: stack and version, framework,
+dependency manager, tests and run command, linters, structure, entry points, infrastructure.
+Below it shows what it proposes to create:
 
 ```
-Стек: php 8.3 · laravel · composer · файлов 214 · ~18 400 строк
-Тесты: phpunit (tests, файлов 37) · `php artisan test`
-Линтеры: phpstan
-Структура: app, database, public, routes, tests
+Stack: php 8.3 · laravel · composer · files 214 · ~18,400 lines
+Tests: phpunit (tests, 37 files) · `php artisan test`
+Linters: phpstan
+Structure: app, database, public, routes, tests
 
-Предлагаю:
-1. project.md — создать: стек, структура, команды проверок, конвенции
-2. programming/php.md — создать: правила для php
-3. testing/php.md — создать: как запускать тесты в этом проекте
+Proposed:
+1. project.md — create: stack, structure, check commands, conventions
+2. programming/php.md — create: rules for php
+3. testing/php.md — create: how to run tests in this project
 
-Исключения: по умолчанию: 78 шаблонов (окружение 3, ключи 16, ...); своих путей нет
+Exclusions: defaults: 78 patterns (environment 3, keys 16, ...); no custom paths
 ```
 
-Пока вы не подтвердили, **ничего не меняется**. После ответа «да» ментор применит
-изменения сам — отдельную команду вводить не нужно.
+_The core currently prints messages in Russian; samples are translated here for readability._
 
-Дополнительные исключения задаются относительно корня проекта:
+Until you confirm, **nothing changes**. After you answer "yes", the mentor applies
+the changes itself — no separate command is needed.
+
+Additional exclusions are specified relative to the project root:
 
 ```
 /sema init --exclude private/,data/dumps/
 ```
 
-Можно и после установки: `/sema policy add <путь>`, затем `/sema policy sync`.
+You can also do this after installation: `/sema policy add <path>`, then `/sema policy sync`.
 
-Создаются только файлы под этот проект. Профиль `project.md` автоматически попадает
-в контекст каждой задачи — воркер сразу знает стек, структуру и команды проверок.
-Стек-файлы создаются **по требованию**: нет Go-проекта — нет `programming/go.md`.
-Уже существующие файлы не перезаписываются (`--force` — перезаписать).
+Only files for this project are created. The `project.md` profile automatically
+enters the context of every task — the worker immediately knows the stack, structure and check commands.
+Stack files are created **on demand**: no Go project — no `programming/go.md`.
+Existing files are not overwritten (`--force` overwrites them).
 
-Заодно `init --apply` синхронизирует правила и хуки OpenCode/Claude Code с политикой.
+`init --apply` also synchronizes OpenCode/Claude Code rules and hooks with the policy.
 
-Переустановка — служебная операция, тоже из терминала:
-`sema.cmd install D:\Projects\myapp --force`. Она не теряет данные:
-`runs/`, `workflows/`, `policy/project.json`, `expertise/`, профили и реестр агентов,
-`config.json` и `backups/` сохраняются и возвращаются на место. Системные профили
-обновляются вместе с системой, их прежняя версия остаётся в `backups/`; созданные
-вами профили не трогаются. Запускай переустановку из исходной поставки SEMA, а не из
-уже установленной копии проекта.
+Reinstallation is a maintenance operation, also performed from a terminal:
+`sema.cmd install D:\Projects\myapp --force`. It does not lose data:
+`runs/`, `workflows/`, `policy/project.json`, `expertise/`, agent profiles and registry,
+`config.json` and `backups/` are preserved and put back in place. System profiles are
+updated together with the system, their previous version stays in `backups/`; profiles
+you created are not touched. Run reinstallation from the original SEMA distribution,
+not from an already installed project copy.
 
-### Что установка не трогает
+### What installation does not touch
 
-- Исходные файлы проекта: SEMA пишет только в `.agents/sema/` и в свои адаптеры
+- Project source files: SEMA writes only to `.agents/sema/` and to its adapters
   `.opencode/agents/sema-*`, `.opencode/commands/sema.md`, `.opencode/skills/sema/`,
   `.opencode/plugins/sema-policy/`, `.claude/agents/sema-*`, `.claude/commands/sema.md`,
   `.claude/skills/sema/`.
-- Git проекта и `.gitignore`: система только читает `.gitignore`, чтобы предупредить.
-  Коммиты идут в собственный `.agents/sema/.git`.
-- Перед перезаписью файлов хостов делается резервная копия в
-  `.agents/sema/backups/<время>/hosts/`. Настройки `.claude/settings.json`
-  дополняются, чужие ключи сохраняются.
+- The project git and `.gitignore`: the system only reads `.gitignore` to warn you.
+  Commits go to its own `.agents/sema/.git`.
+- Before overwriting host files, a backup is made in
+  `.agents/sema/backups/<time>/hosts/`. `.claude/settings.json` is
+  extended, foreign keys are preserved.
 
-Установка собирается во временном каталоге: если копирование или синхронизация
-не удались, прежняя система остаётся на месте. `--force` сохраняет и ваши
-файлы внутри `.agents/sema`, которых нет в поставке.
+Installation is assembled in a temporary directory: if copying or synchronization
+fails, the previous system remains in place. `--force` also preserves your
+files inside `.agents/sema` that are not part of the distribution.
 
-Установка откажется работать, если `.agents/sema` — символическая ссылка,
-если источник и цель пересекаются, если цель — корень диска, или если
-`.claude/settings.json` содержит невалидный JSON: такой файл не перезаписывается.
+Installation refuses to run if `.agents/sema` is a symbolic link,
+if the source and destination overlap, if the destination is a drive root, or if
+`.claude/settings.json` contains invalid JSON: such a file is not overwritten.
 
-Распознаются стеки: php, js/ts, python, go, rust, java/kotlin, c#/c/c++, ruby, swift,
-godot (GDScript). Если манифест лежит в подкаталоге (например, `Prototype/project.godot`),
-`init` находит его и указывает подпроект и каталоги со скриптами.
+Detected stacks: php, js/ts, python, go, rust, java/kotlin, c#/c/c++, ruby, swift,
+godot (GDScript). If the manifest is in a subdirectory (for example, `Prototype/project.godot`),
+`init` finds it and reports the subproject and script directories.
 
-## Работа из OpenCode 2 / Claude Code
+## Working from OpenCode 2 / Claude Code
 
 ```
-/sema Добавь REST API для заказов на PHP
+/sema Add a REST API for orders in PHP
 ```
 
-Пользователь не запускает Python и не вызывает CLI: все команды ядра выполняет ментор.
-Справка: `/sema help`.
+The user does not run Python or call the CLI: all core commands are executed by the mentor.
+Help: `/sema help`.
 
-Ментор проведёт задачу по шагам и остановится там, где нужно ваше решение:
-«нужны ли тесты», «последовательно или параллельно», «утверди критерии приёмки»,
-«принимаем результат?».
+The mentor walks the task through its steps and stops where your decision is needed:
+"do we need tests", "sequential or parallel", "approve the acceptance criteria",
+"do we accept the result?".
 
-### Маршрут задачи
+### Task route
 
-Маршрут выбирает ядро по тексту задачи и стеку — без вопроса и без вызова модели.
-Это дёшево, предсказуемо и не позволяет «изобретать» шаги: набор маршрутов
-фиксирован, обязательные проверки из него не убираются.
+The route is selected by the core from the task text and stack — without questions and without a model call.
+This is cheap, predictable and prevents "inventing" steps: the set of routes is
+fixed, mandatory checks cannot be removed from it.
 
-| Маршрут | Когда | Что добавляется | Бюджет |
+| Route | When | What is added | Budget |
 |---|---|---|---|
-| `tiny` | мелкая правка: текст, кнопка, переименование | линтер, аудит | 2 попытки, 40 строк |
-| `feature` | обычная доработка одного модуля | контекст, код, линтер, тесты, аудит | 3 попытки, 80 строк |
-| `design` | UI/UX, интерфейс, макет | дизайн → проверка дизайна → реализация | 3 попытки, 80 строк |
-| `app` | новый проект, несколько слоёв | архитектура → проверка → реализация | 4 попытки, 120 строк |
-| `risky` | доступ, платежи, секреты, миграции | модель угроз → архитектура → код → security-ревью | 5 попыток, 120 строк |
+| `tiny` | small edit: text, button, rename | linter, audit | 2 attempts, 40 lines |
+| `feature` | regular enhancement of one module | context, code, linter, tests, audit | 3 attempts, 80 lines |
+| `design` | UI/UX, interface, mockup | design → design review → implementation | 3 attempts, 80 lines |
+| `app` | new project, multiple layers | architecture → review → implementation | 4 attempts, 120 lines |
+| `risky` | access, payments, secrets, migrations | threat model → architecture → code → security review | 5 attempts, 120 lines |
 
-Риск нельзя понизить: если сработал признак `risky`, задача останется на нём,
-даже при смене воркфлоу — ядро откажет, если в новом воркфлоу нет шага
-безопасности. Неизвестная задача → `feature`. Правка документации
-(`документац`, `docs/`, `README`, `changelog`) не эскалируется в `design` или
-`app` из-за упоминания экрана либо `mvp` в имени файла; явное UI-действие
-(«добавить экран») оставляет `design`, а риск остаётся первым. Дизайн и
-архитектура — шаги
-чтения: они проектируют и проверяют решение до кода, результат сохраняется в
-`runs/<ид>/reports/` и автоматически попадает в контекст реализатора при `slice`.
+Risk cannot be lowered: if a `risky` signal fires, the task stays on it,
+even when the workflow changes — the core refuses if the new workflow has no
+security step. An unknown task → `feature`. Documentation edits
+(`документац`, `docs/`, `README`, `changelog`) are not escalated to `design` or
+`app` because of a mention of a screen or `mvp` in a file name; an explicit UI action
+("add a screen") keeps `design`, and risk always takes priority. Design and
+architecture are read-only steps: they design and verify the solution before code,
+the result is saved in `runs/<id>/reports/` and automatically enters the implementer's
+context on `slice`.
 
-Ментор показывает только строку «Маршрут: <название> — <причина>» и бюджет.
-Согласовывать маршрут не нужно.
+The mentor shows only the line "Route: <name> — <reason>" and the budget.
+The route does not need approval.
 
-### Свои воркфлоу
+### Custom workflows
 
-По умолчанию ментор создаёт задачи через `new --auto`, поэтому спрашивать про
-воркфлоу не нужно. Свой воркфлоу — только по прямой просьбе; он описывается
-словами в любом формате:
+By default the mentor creates tasks through `new --auto`, so there is no need to ask
+about the workflow. A custom workflow is used only on direct request; it is described
+in words in any format:
 
 ```
-/sema workflow set --name "Строгий" --text "анализ -> правка кода -> линтер -> тесты -> ревью -> безопасность"
+/sema workflow set --name "Strict" --text "analysis -> code edit -> linter -> tests -> review -> security"
 ```
 
-Системные шаги (уточнение, критерии, отчёт, аудит, знания) добавляются сами;
-недостающие субагенты генерируются автоматически. Уже созданная задача хранит
-**снимок** воркфлоу, поэтому смена активного воркфлоу её не ломает. `--auto` и
-`--workflow` несовместимы.
+System steps (clarification, criteria, report, audit, knowledge) are added automatically;
+missing subagents are generated automatically. An already created task stores a
+**snapshot** of the workflow, so changing the active workflow does not break it. `--auto` and
+`--workflow` are incompatible.
 
-### Воркеры
+### Workers
 
-Воркер подбирается под каждую задачу, а не один раз при установке. Перед задачей
-ментор сверяет домен, стек и теги с реестром (`registry match`). Если подходящего
-профиля нет, он предлагает нового воркера, спрашивает подтверждение и создаёт
-профиль. Так же — в любой момент, если работа перестала подходить текущему воркеру,
-а не только при `init` или первичном анализе проекта.
+A worker is selected for each task, not once at installation. Before a task,
+the mentor compares the domain, stack and tags against the registry (`registry match`). If no suitable
+profile exists, it proposes a new worker, asks for confirmation and creates the
+profile. The same applies at any moment when the work no longer fits the current worker,
+not only during `init` or the initial project analysis.
 
-Ядро само запоминает выбранный профиль в задаче (`state.json`, поле `agent`),
-а `finish` двигает его статистику в реестре — `registry list` показывает, кто
-реально работал и с каким успехом. Закрепить выбор вручную можно так:
-`registry match --domain <домен> --stack <стек> --tags <теги> --task <ид>`.
+The core remembers the selected profile in the task (`state.json`, field `agent`),
+and `finish` advances its statistics in the registry — `registry list` shows who
+actually worked and with what success. You can pin the choice manually:
+`registry match --domain <domain> --stack <stack> --tags <tags> --task <id>`.
 
-Домен — это класс работы, а стек — технология. Например, Godot — стек, а не домен:
-`godot-worker` живёт в домене `programming` со стеком `godot`. Если профиль записан
-в смежном домене, он всё равно находится по совпадению стека или тега.
+A domain is a class of work, while a stack is a technology. For example, Godot is a stack, not a domain:
+`godot-worker` lives in the `programming` domain with the `godot` stack. If a profile is recorded
+in an adjacent domain, it is still found by matching stack or tag.
 
-Профили воркеров, которые пишут код, тесты или проектируют архитектуру, обязаны
-содержать раздел «Безопасная разработка»: валидация входа, права доступа, инъекции,
-секреты, ресурсы, совместимость и качество результата. Профиль может усиливать
-правила стека, но не ослаблять их.
+Worker profiles that write code, tests or design architecture must
+contain a "Secure development" section: input validation, access rights, injections,
+secrets, resources, compatibility and result quality. A profile may strengthen
+stack rules, but not weaken them.
 
-### Последовательно или параллельно
+### Sequential or parallel
 
-Перед первым рабочим шагом система спросит режим. Параллельно разрешены только
-шаги чтения: анализ, линтер, тесты, ревью, проверка безопасности. Код всегда
-пишется последовательно. Без плана разбиения ядро принудительно выберет
-последовательный режим.
+Before the first working step, the system asks for the mode. Only read-only
+steps may run in parallel: analysis, linter, tests, review, security checks. Code is always
+written sequentially. Without a split plan, the core forces sequential mode.
 
 ```
 /sema parallel plan 2026-10-29-api-orders --file -
@@ -215,12 +218,12 @@ godot (GDScript). Если манифест лежит в подкаталоге
 /sema parallel ready 2026-10-29-api-orders
 ```
 
-### Исключения и секреты
+### Exclusions and secrets
 
-Жёсткий список секретов активен всегда: `.env`, ключи, SSH, облачные конфиги,
-токены пакетных менеджеров, `appsettings*.json`, `google-services.json`,
-`terraform.tfvars`, `export_presets.cfg` и другое. Запрещённые пути нельзя
-прочитать или изменить — это проверяет не только правило, но и хук хоста.
+The hard list of secrets is always active: `.env`, keys, SSH, cloud configs,
+package manager tokens, `appsettings*.json`, `google-services.json`,
+`terraform.tfvars`, `export_presets.cfg` and more. Forbidden paths cannot be
+read or modified — this is enforced not only by a rule, but also by a host hook.
 
 ```
 /sema policy show
@@ -228,157 +231,157 @@ godot (GDScript). Если манифест лежит в подкаталоге
 /sema policy check .env
 ```
 
-Продолжить прерванную работу:
+Resume interrupted work:
 
 ```
 /sema continue
 ```
 
-Если активных задач несколько, система **не выбирает молча** — покажет список и спросит.
-Явно указать задачу: `/sema continue 2026-10-29-api-orders`.
+If there are several active tasks, the system **does not choose silently** — it shows the list and asks.
+Specify a task explicitly: `/sema continue 2026-10-29-api-orders`.
 
-## Команды `/sema`
+## `/sema` commands
 
-Всё, что делает система, доступно из OpenCode 2 или Claude Code. CLI и Python —
-внутренний слой: пользователь их не вызывает.
+Everything the system does is available from OpenCode 2 or Claude Code. CLI and Python are
+an internal layer: the user does not call them.
 
 ```
-/sema Добавь проверку деления на ноль --target .\app
+/sema Add a division-by-zero check --target .\app
 /sema list
 /sema status
 /sema continue
 ```
 
-| Команда | Что делает |
+| Command | What it does |
 |---|---|
-| `/sema <текст задачи>` | создать задачу (то же, что `new`) |
-| `/sema help` | справка по командам (без запуска Python) |
-| `/sema new "<задача>"` | создать задачу (`--auto`, `--workflow`, `--target`, `--stack`, `--domain`, `--tests`, `--design`) |
-| `/sema list` | все задачи проекта |
-| `/sema status [ид]` | статус задачи или таблица всех задач |
-| `/sema continue [ид]` | что делать дальше |
-| `/sema configure [ид]` | уточнить флаги: тесты, дизайн, стек, песочница |
-| `/sema plan note` / `/sema plan show` | заметка к задаче / показать чек-лист `plan.md` |
-| `/sema criteria set\|show\|freeze` | критерии приёмки и их заморозка |
-| `/sema slice` | собрать контекст экспертизы для воркера |
-| `/sema advance [--to]` | перейти на следующий шаг |
-| `/sema lint` / `/sema test` | запустить линтеры / тесты |
-| `/sema retry` | новая попытка с патчем ошибок |
-| `/sema workflow list\|show\|validate` | список, показ и проверка воркфлоу |
-| `/sema workflow set --name "<имя>"` | создать воркфлоу из описания |
-| `/sema workflow use <имя>` | сделать воркфлоу активным |
-| `/sema workflow apply <ид> <воркфлоу>` | сменить воркфлоу задачи (`--force`) |
-| `/sema parallel plan <ид>` | план параллелизации |
-| `/sema parallel start <ид> --mode ...` | зафиксировать sequential или parallel |
-| `/sema parallel status` / `/sema parallel ready` | состояние и готовые к запуску шаги |
-| `/sema policy show [--task <ид>]` | эффективные исключения |
-| `/sema policy add\|remove <путь>` | изменить свои исключения |
-| `/sema policy check <путь>` | проверить путь |
-| `/sema policy sync` | переписать правила и хуки хостов |
-| `/sema init` | анализ проекта, экспертиза, политика |
-| `/sema snapshot` | снапшот файлов проекта |
-| `/sema rollback --to N` | откатить файлы к снапшоту попытки |
-| `/sema fork --at N` | ответвить работу от попытки |
-| `/sema knowledge merge` / `/sema knowledge check` | обновить / проверить экспертизу |
-| `/sema knowledge compact --target <файл>` | уплотнить файл, вытесненное — в архив |
-| `/sema registry list\|match\|add` | реестр профилей агентов |
-| `/sema report show` / `/sema report add` | отчёты, находки, аудит, артефакты дизайна и архитектуры |
-| `/sema finish ok\|fail` | завершить задачу |
-| `/sema doctor` | самодиагностика |
+| `/sema <task text>` | create a task (same as `new`) |
+| `/sema help` | command help (without starting Python) |
+| `/sema new "<task>"` | create a task (`--auto`, `--workflow`, `--target`, `--stack`, `--domain`, `--tests`, `--design`) |
+| `/sema list` | all project tasks |
+| `/sema status [id]` | status of a task or a table of all tasks |
+| `/sema continue [id]` | what to do next |
+| `/sema configure [id]` | adjust flags: tests, design, stack, sandbox |
+| `/sema plan note` / `/sema plan show` | add a task note / show the `plan.md` checklist |
+| `/sema criteria set\|show\|freeze` | acceptance criteria and their freeze |
+| `/sema slice` | assemble expertise context for the worker |
+| `/sema advance [--to]` | move to the next step |
+| `/sema lint` / `/sema test` | run linters / tests |
+| `/sema retry` | new attempt with an error patch |
+| `/sema workflow list\|show\|validate` | list, show and validate workflows |
+| `/sema workflow set --name "<name>"` | create a workflow from a description |
+| `/sema workflow use <name>` | make a workflow active |
+| `/sema workflow apply <id> <workflow>` | change a task workflow (`--force`) |
+| `/sema parallel plan <id>` | parallelization plan |
+| `/sema parallel start <id> --mode ...` | fix sequential or parallel |
+| `/sema parallel status` / `/sema parallel ready` | state and steps ready to start |
+| `/sema policy show [--task <id>]` | effective exclusions |
+| `/sema policy add\|remove <path>` | change custom exclusions |
+| `/sema policy check <path>` | check a path |
+| `/sema policy sync` | rewrite host rules and hooks |
+| `/sema init` | project analysis, expertise, policy |
+| `/sema snapshot` | snapshot project files |
+| `/sema rollback --to N` | roll files back to an attempt snapshot |
+| `/sema fork --at N` | branch work from an attempt |
+| `/sema knowledge merge` / `/sema knowledge check` | update / validate expertise |
+| `/sema knowledge compact --target <file>` | compact a file, evicted rules go to the archive |
+| `/sema registry list\|match\|add` | agent profile registry |
+| `/sema report show` / `/sema report add` | reports, findings, audit, design and architecture artifacts |
+| `/sema finish ok\|fail` | finish the task |
+| `/sema doctor` | self-diagnostics |
 
-Если задача одна, её ИД можно не указывать. Если задач несколько, система покажет
-список и спросит, какую ведём. Свободный текст без команды считается новой задачей.
+If there is only one task, its ID can be omitted. If there are several tasks, the system shows
+the list and asks which one to work on. Free text without a command is treated as a new task.
 
-## Что происходит внутри (коротко)
+## What happens inside (briefly)
 
-1. Ядро выбирает маршрут по тексту задачи; ментор уточняет тесты и режим
-   (последовательно/параллельно).
-2. Для `design`, `app` и `risky` сначала идут шаги чтения: дизайн/архитектура,
-   модель угроз и их независимая проверка; артефакты сохраняются в отчётах.
-3. Собирает контекст только из нужных файлов экспертизы и артефактов проектирования.
-4. Воркер правит код целевого проекта.
-5. Ядро запускает линтеры, затем тесты. Провал → патч ошибок → новая попытка.
-6. Аудитор сверяет результат с зафиксированными критериями.
-7. Библиотекарь превращает ошибки в правила и дописывает их в `expertise/`.
-   Когда файл упирается в лимит, старые правила уходят в `expertise/.archive/`.
+1. The core selects a route from the task text; the mentor clarifies tests and mode
+   (sequential/parallel).
+2. For `design`, `app` and `risky`, read-only steps come first: design/architecture,
+   threat model and their independent review; artifacts are saved in reports.
+3. The core assembles context only from the needed expertise files and design artifacts.
+4. A worker edits the target project code.
+5. The core runs linters, then tests. Failure → error patch → new attempt.
+6. An auditor compares the result against the frozen criteria.
+7. A librarian turns errors into rules and appends them to `expertise/`.
+   When a file hits its limit, older rules go to `expertise/.archive/`.
 
-Перед любым действием агента срабатывает политика: секреты и исключённые пути
-блокируются на уровне хоста, а не только на словах в промпте.
+Before any agent action, the policy runs: secrets and excluded paths
+are blocked at the host level, not just by words in the prompt.
 
-## Что накапливается и где
-
-```
-.agents/sema/expertise/    правила и анти-паттерны (по доменам и стекам)
-.agents/sema/agents/       профили воркеров и статистика успеха
-.agents/sema/workflows/    пользовательские воркфлоу
-.agents/sema/policy/       дефолтные и проектные исключения
-.agents/sema/runs/<ид>/    задача: чек-лист, критерии, артефакты дизайна, контекст, отчёты
-```
-
-Всё это живёт в **отдельном git** внутри `.agents/sema`. История проекта не затрагивается:
-снапшоты попыток коммитятся в репозиторий системы, а не в репозиторий проекта.
-
-## Возврат к прерванной задаче
-
-Открой `runs/<ид>/plan.md` — там чек-лист стадий, история попыток и следующее действие.
-`state.json` обновляет только ядро, поэтому статус всегда соответствует реальности.
-
-## Откат и ветвление
+## What accumulates and where
 
 ```
-/sema rollback <ид> --to 2           вернуть файлы после 2-й попытки
-/sema rollback <ид> --to 2 --clean   плюс удалить файлы, которых тогда не было
-/sema fork <ид> --at 2               новая задача с состояния 2-й попытки
+.agents/sema/expertise/    rules and anti-patterns (by domains and stacks)
+.agents/sema/agents/       worker profiles and success statistics
+.agents/sema/workflows/    custom workflows
+.agents/sema/policy/       default and project exclusions
+.agents/sema/runs/<id>/    task: checklist, criteria, design artifacts, context, reports
 ```
 
-## Безопасность и исключения
+All of this lives in a **separate git** inside `.agents/sema`. The project history is not affected:
+attempt snapshots are committed to the system repository, not to the project repository.
 
-Политика — единый источник правды для ядра и хостов:
+## Returning to an interrupted task
 
-- **дефолты** (`policy/defaults.json`) — всегда включены: `.env*`, `*.pem`, `*.key`,
+Open `runs/<id>/plan.md` — it contains the stage checklist, attempt history and the next action.
+Only the core updates `state.json`, so the status always reflects reality.
+
+## Rollback and branching
+
+```
+/sema rollback <id> --to 2           restore files after the 2nd attempt
+/sema rollback <id> --to 2 --clean   also delete files that did not exist then
+/sema fork <id> --at 2               new task from the 2nd attempt state
+```
+
+## Security and exclusions
+
+The policy is a single source of truth for the core and the hosts:
+
+- **defaults** (`policy/defaults.json`) — always enabled: `.env*`, `*.pem`, `*.key`,
   `.ssh/*`, `.aws/*`, `.npmrc`, `.pypirc`, `.git/config`, `appsettings*.json`,
   `google-services.json`, `terraform.tfvars`, `*.tfstate`, `export_presets.cfg`,
-  `*.sqlite`, `*.db` и другие секреты;
-- **исключения проекта** (`policy/project.json`) — добавляются через `init --exclude`
-  или `/sema policy add`; только относительные пути внутри корня проекта;
-- **исключения задачи** (`runs/<ид>/policy.json`) — относительно `--target`,
-  не могут выйти за корень проекта.
+  `*.sqlite`, `*.db` and other secrets;
+- **project exclusions** (`policy/project.json`) — added through `init --exclude`
+  or `/sema policy add`; only relative paths inside the project root;
+- **task exclusions** (`runs/<id>/policy.json`) — relative to `--target`,
+  cannot escape the project root.
 
-Разрешены безопасные примеры: `*.env.example`, `*.env.sample`, `*.env.template`, `*.pub`.
-Запрет действует и на чтение, и на запись; проверяются также команды оболочки.
-При `init` и `policy sync` конфиги хостов обновляются с резервной копией,
-чужие настройки сохраняются.
+Safe examples are allowed: `*.env.example`, `*.env.sample`, `*.env.template`, `*.pub`.
+The ban applies to both reading and writing; shell commands are checked as well.
+During `init` and `policy sync`, host configs are updated with a backup,
+foreign settings are preserved.
 
-## Частые вопросы
+## FAQ
 
-**Нужен ли API-ключ?** Нет. Думает хост (OpenCode/Claude Code), ядро только выполняет команды.
+**Is an API key required?** No. The host thinks (OpenCode/Claude Code); the core only executes commands.
 
-**Почему `.agents/sema` не добавлен в `.gitignore` автоматически?** Потому что это ваш репозиторий.
-Система лишь напоминает строки для `.gitignore`.
+**Why is `.agents/sema` not added to `.gitignore` automatically?** Because it is your repository.
+The system only reminds you of the lines for `.gitignore`.
 
-**Сколько попыток?** Зависит от маршрута: `tiny` — 2, `feature`/`design` — 3,
-`app`/`risky` — 4–5. Значения лежат в `core/routing.py`; `config.json → max_attempts`
-задаёт значение по умолчанию, если маршрут не выбран. После исчерпания задача
-помечается проваленной, артефакты и отчёты сохраняются.
+**How many attempts?** It depends on the route: `tiny` — 2, `feature`/`design` — 3,
+`app`/`risky` — 4–5. The values live in `core/routing.py`; `config.json → max_attempts`
+sets the default when no route is selected. After exhaustion the task is marked failed,
+artifacts and reports are preserved.
 
-**Что если не установлен линтер или тест-раннер?** Стадия помечается пропущенной, а не проваленной.
-Если инструмент есть, но падает (нет docker-демона, команда не найдена) — это `infra_error`:
-задача блокируется и решение принимает пользователь.
+**What if a linter or test runner is not installed?** The stage is marked skipped, not failed.
+If the tool exists but crashes (no docker daemon, command not found), this is `infra_error`:
+the task is blocked and the user makes the decision.
 
-**Как исключить свою папку?** `/sema policy add private/` — путь относительно корня
-проекта. Для одной задачи: `/sema policy add private/ --task <ид>`. Затем
-`/sema policy sync`, чтобы обновить хуки. Абсолютные пути и `..` отклоняются.
+**How do I exclude my own folder?** `/sema policy add private/` — a path relative to the project
+root. For one task: `/sema policy add private/ --task <id>`. Then
+`/sema policy sync` to update hooks. Absolute paths and `..` are rejected.
 
-**Можно ли запускать несколько воркеров одновременно?** Нет: запись кода всегда
-последовательна. Параллельно идут только шаги чтения — анализ, линтер, тесты, ревью,
-безопасность; для этого нужно зафиксировать режим `parallel` и план разбиения.
+**Can several workers run at the same time?** No: code writing is always
+sequential. Only read-only steps run in parallel — analysis, linter, tests, review,
+security; for this you need to fix the `parallel` mode and a split plan.
 
-**Почему ментор сам не создаёт файлы?** Это граница роли: ментор ведёт задачу,
-пишут воркеры. Запрос «создай/измени файл» — даже документ или промпт-файл —
-SEMA оформляет как задачу и передаёт воркеру. Отказ `write`/`edit` у ментора —
-не ошибка прав и не повод просить доступ: он должен делегировать. Если нужен
-только текст в чате, файл не создаётся.
+**Why doesn't the mentor create files itself?** This is a role boundary: the mentor drives
+the task, workers write. A request to "create/modify a file" — even a document or prompt file —
+is formatted by SEMA as a task and passed to a worker. `write`/`edit` being denied for the mentor is
+not a permissions error and not a reason to ask for access: it must delegate. If only text in chat
+is needed, no file is created.
 
-**Как добавить свой воркфлоу?** `/sema workflow set --name "Имя" --text "анализ -> код -> линтер -> тесты -> ревью"`.
-Разделители любые; системные шаги и недостающие субагенты создаются автоматически.
-ИД `default`, `tiny`, `feature`, `design`, `app`, `risky` зарезервированы за маршрутами.
+**How do I add a custom workflow?** `/sema workflow set --name "Name" --text "analysis -> code -> linter -> tests -> review"`.
+Any separators are accepted; system steps and missing subagents are created automatically.
+IDs `default`, `tiny`, `feature`, `design`, `app`, `risky` are reserved for routes.
