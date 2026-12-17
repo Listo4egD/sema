@@ -8,7 +8,7 @@ from __future__ import annotations
 
 HELP_TEXT = """SEMA — самообучающаяся мультиагентная система
 
-Всё делается из OpenCode 2 или Claude Code:
+Всё делается из OpenCode 2, Claude Code или WorkBuddy AI:
   /sema <запрос>
 
 CLI и Python запускаются системой автоматически — вручную их вызывать не нужно.

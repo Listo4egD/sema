@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Хук политики SEMA: запрещает читать и изменять исключённые пути.
 
-Используется хостом (OpenCode / Claude Code) как внешний процесс.
+Используется хостом (OpenCode / Claude Code / WorkBuddy AI) как внешний процесс.
 Вход — JSON события инструмента в stdin. При запрете печатает причину в stderr
-и завершается кодом 2 (Claude Code блокирует вызов). Иначе — код 0.
+и завершается кодом 2 (Claude Code и WorkBuddy блокируют вызов). Иначе — код 0.
 """
 from __future__ import annotations
 

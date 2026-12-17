@@ -3,7 +3,7 @@
 [English](README.md) · [Русский](README.ru.md)
 
 SEMA — самообучающаяся мультиагентная система для выполнения задач в кодовой базе.
-Работает из интерфейса **OpenCode 2** и **Claude Code**, не требует API-ключей
+Работает из интерфейса **OpenCode 2**, **Claude Code** и **WorkBuddy AI**, не требует API-ключей
 (модель предоставляет хост) и не имеет внешних зависимостей Python.
 
 ## Требования
@@ -15,7 +15,7 @@ SEMA — самообучающаяся мультиагентная систе�
 ## Установка
 
 Установка — единственный шаг, который выполняется из терминала. Дальше вся работа
-идёт из OpenCode 2 или Claude Code через `/sema`; Python и CLI пользователю
+идёт из OpenCode 2, Claude Code или WorkBuddy AI через `/sema`; Python и CLI пользователю
 запускать не нужно.
 
 Из каталога с системой (PowerShell требует `.\` перед именем файла):
@@ -127,7 +127,7 @@ sh sema install ~/projects/myapp
 godot (GDScript). Если манифест лежит в подкаталоге (например, `Prototype/project.godot`),
 `init` находит его и указывает подпроект и каталоги со скриптами.
 
-## Работа из OpenCode 2 / Claude Code
+## Работа из OpenCode 2 / Claude Code / WorkBuddy AI
 
 ```
 /sema Добавь REST API для заказов на PHP

@@ -1,6 +1,6 @@
 """Политика исключений SEMA: что нельзя читать и изменять.
 
-Единый источник правды для ядра, хуков Claude Code и плагина OpenCode.
+Единый источник правды для ядра, хуков Claude Code и WorkBuddy AI и плагина OpenCode.
 Пути всегда трактуются относительно корня проекта; выход выше корня запрещён.
 """
 from __future__ import annotations
@@ -25,8 +25,28 @@ from paths import (
 )
 from state import SemaError
 
-HOST_DIRS = (("opencode", ".opencode"), ("claude", ".claude"))
+HOST_DIRS = (
+    ("opencode", ".opencode"),
+    ("claude", ".claude"),
+    ("workbuddy", ".workbuddy-ai"),
+)
 ADAPTER_KINDS = ("agents", "commands", "skills")
+
+# Конфиги хостов с deny-правилами и PreToolUse-хуком: (хост, файл, команда хука, matcher).
+HOST_SETTINGS = (
+    (
+        "claude",
+        Path(".claude") / "settings.json",
+        "python .agents/sema/core/hooks/guard.py --host claude",
+        "Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob|Bash",
+    ),
+    (
+        "workbuddy",
+        Path(".workbuddy-ai") / "settings.json",
+        "python .agents/sema/core/hooks/guard.py --host workbuddy",
+        "Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob|Bash|PowerShell",
+    ),
+)
 
 POLICY_DIR = SEMA_ROOT / "policy"
 DEFAULTS_PATH = POLICY_DIR / "defaults.json"
@@ -373,7 +393,7 @@ class Policy:
             )
         return "\n".join(lines)
 
-    def claude_deny_rules(self) -> list[str]:
+    def host_deny_rules(self, actions: tuple[str, ...] = ("Read", "Edit")) -> list[str]:
         rules: list[str] = []
         for pattern in self.deny:
             normalized = pattern.replace("\\", "/")
@@ -384,11 +404,18 @@ class Policy:
             if "/" not in normalized:
                 candidates.append(f"./**/{normalized}")
             for candidate in candidates:
-                for action in ("Read", "Edit"):
+                for action in actions:
                     rule = f"{action}({candidate})"
                     if rule not in rules:
                         rules.append(rule)
         return rules
+
+    def claude_deny_rules(self) -> list[str]:
+        return self.host_deny_rules(("Read", "Edit"))
+
+    def workbuddy_deny_rules(self) -> list[str]:
+        # В WorkBuddy запись идёт и через Write, поэтому запрещаем и его.
+        return self.host_deny_rules(("Read", "Edit", "Write"))
 
     def project_file(self) -> dict:
         return {
@@ -497,23 +524,25 @@ def _backup_tree(path: Path, backup_dir: Path, project: Path) -> None:
 
 
 def validate_host_settings(project: Path) -> None:
-    """Проверить настройки Claude Code до любых изменений проекта."""
+    """Проверить настройки хостов до любых изменений проекта."""
     project = project.expanduser().resolve()
     _assert_host_paths(project)
-    _read_claude_settings(project / ".claude" / "settings.json")
+    for _host, relative, _command, _matcher in HOST_SETTINGS:
+        _read_host_settings(project / relative)
 
 
 def _assert_host_paths(project: Path) -> None:
-    for name in (".claude", ".opencode"):
+    for name in (".claude", ".opencode", ".workbuddy-ai"):
         path = project / name
         if path.is_symlink():
             raise SemaError(f"Символическая ссылка в конфиге хоста запрещена: {path}")
-    settings = project / ".claude" / "settings.json"
-    if settings.is_symlink():
-        raise SemaError(f"Символическая ссылка вместо настроек запрещена: {settings}")
+    for _host, relative, _command, _matcher in HOST_SETTINGS:
+        settings = project / relative
+        if settings.is_symlink():
+            raise SemaError(f"Символическая ссылка вместо настроек запрещена: {settings}")
 
 
-def _read_claude_settings(path: Path) -> dict:
+def _read_host_settings(path: Path) -> dict:
     if not path.exists():
         return {}
     data = read_json(path, None)
@@ -539,6 +568,66 @@ def _read_claude_settings(path: Path) -> dict:
     return data
 
 
+def _read_claude_settings(path: Path) -> dict:
+    return _read_host_settings(path)
+
+
+def _sync_host_settings(
+    project: Path,
+    *,
+    backup_dir: Path,
+    relative: Path,
+    command: str,
+    matcher: str,
+    rules: list[str],
+) -> Path:
+    """Дописать deny-правила и PreToolUse-хук в settings.json хоста."""
+    settings_path = project / relative
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    original = _read_host_settings(settings_path)
+    settings = json.loads(json.dumps(original))
+    permissions = settings.get("permissions")
+    if not isinstance(permissions, dict):
+        permissions = {}
+    deny = permissions.get("deny")
+    if not isinstance(deny, list):
+        deny = []
+    for rule in rules:
+        if rule not in deny:
+            deny.append(rule)
+    permissions["deny"] = deny
+    settings["permissions"] = permissions
+
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        hooks = {}
+    pre = hooks.get("PreToolUse")
+    if not isinstance(pre, list):
+        pre = []
+    exists = any(
+        isinstance(item, dict)
+        and any(
+            isinstance(hook, dict) and str(hook.get("command", "")).find("guard.py") >= 0
+            for hook in (item.get("hooks") or [])
+        )
+        for item in pre
+    )
+    if not exists:
+        pre.append(
+            {
+                "matcher": matcher,
+                "hooks": [{"type": "command", "command": command}],
+            }
+        )
+    hooks["PreToolUse"] = pre
+    settings["hooks"] = hooks
+    if not settings_path.exists() or settings != original:
+        if settings_path.exists():
+            _backup_file(settings_path, backup_dir, project)
+        write_json(settings_path, settings)
+    return settings_path
+
+
 def sync_hosts(
     project: Path,
     *,
@@ -552,54 +641,29 @@ def sync_hosts(
     backup_dir = (
         project / ".agents" / "sema" / "backups"
     ) / now_iso().replace(":", "-").replace(" ", "_")
-    result = {"claude": "", "opencode": [], "adapters": [], "backup": ""}
+    result = {
+        "claude": "",
+        "workbuddy": "",
+        "opencode": [],
+        "adapters": [],
+        "backup": "",
+    }
 
-    # Claude Code: settings.json + PreToolUse.
-    settings_path = project / ".claude" / "settings.json"
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    original = _read_claude_settings(settings_path)
-    settings = json.loads(json.dumps(original))
-    permissions = settings.get("permissions")
-    if not isinstance(permissions, dict):
-        permissions = {}
-    deny = permissions.get("deny")
-    if not isinstance(deny, list):
-        deny = []
-    for rule in pol.claude_deny_rules():
-        if rule not in deny:
-            deny.append(rule)
-    permissions["deny"] = deny
-    settings["permissions"] = permissions
-
-    hooks = settings.get("hooks")
-    if not isinstance(hooks, dict):
-        hooks = {}
-    pre = hooks.get("PreToolUse")
-    if not isinstance(pre, list):
-        pre = []
-    command = "python .agents/sema/core/hooks/guard.py --host claude"
-    exists = any(
-        isinstance(item, dict)
-        and any(
-            isinstance(hook, dict) and str(hook.get("command", "")).find("guard.py") >= 0
-            for hook in (item.get("hooks") or [])
+    # Claude Code и WorkBuddy AI: settings.json + PreToolUse.
+    rules_by_host = {
+        "claude": pol.claude_deny_rules(),
+        "workbuddy": pol.workbuddy_deny_rules(),
+    }
+    for host, relative, command, matcher in HOST_SETTINGS:
+        settings_path = _sync_host_settings(
+            project,
+            backup_dir=backup_dir,
+            relative=relative,
+            command=command,
+            matcher=matcher,
+            rules=rules_by_host.get(host, pol.claude_deny_rules()),
         )
-        for item in pre
-    )
-    if not exists:
-        pre.append(
-            {
-                "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob|Bash",
-                "hooks": [{"type": "command", "command": command}],
-            }
-        )
-    hooks["PreToolUse"] = pre
-    settings["hooks"] = hooks
-    if not settings_path.exists() or settings != original:
-        if settings_path.exists():
-            _backup_file(settings_path, backup_dir, project)
-        write_json(settings_path, settings)
-    result["claude"] = str(settings_path)
+        result[host] = str(settings_path)
 
     # OpenCode: плагин и перегенерация адаптеров с правилами.
     plugin_src = ADAPTERS_DIR / "opencode" / "plugins" / "sema-policy"
@@ -613,7 +677,7 @@ def sync_hosts(
         shutil.copytree(plugin_src, plugin_dst)
         result["opencode"].append(str(plugin_dst))
 
-    # Агенты, команды и скиллы обоих хостов: справка встроена, Python не нужен.
+    # Агенты, команды и скиллы всех хостов: справка встроена, Python не нужен.
     adapters = write_adapters(
         project, policy=pol, help_text=help_text, backup_dir=backup_dir
     )

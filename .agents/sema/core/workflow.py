@@ -411,6 +411,23 @@ def _claude_agent(step: dict, profile: str) -> str:
     )
 
 
+def _workbuddy_agent(step: dict, profile: str, agent_id: str) -> str:
+    title = step.get("title") or step.get("id")
+    tools = (
+        "Read, Write, Edit, Glob, Grep"
+        if step.get("kind") in ("worker", "custom")
+        else "Read, Glob, Grep"
+    )
+    return (
+        "---\n"
+        f"name: {agent_id}\n"
+        f"description: SEMA-{title} — шаг воркфлоу\n"
+        f"tools: {tools}\n"
+        "---\n\n"
+        f"{profile}"
+    )
+
+
 def ensure_agents(spec: dict, *, project: Path | None = None) -> list[str]:
     project = (project or SEMA_ROOT.parent.parent).resolve()
     pol = policy_mod.Policy.for_root(project)
@@ -444,6 +461,10 @@ def ensure_agents(spec: dict, *, project: Path | None = None) -> list[str]:
         if not claude.exists():
             write_text(claude, _claude_agent(step, profile))
             created.append(str(claude.relative_to(project)))
+        workbuddy = project / ".workbuddy-ai" / "agents" / f"{agent_id}.md"
+        if not workbuddy.exists():
+            write_text(workbuddy, _workbuddy_agent(step, profile, agent_id))
+            created.append(str(workbuddy.relative_to(project)))
     return created
 
 

@@ -25,7 +25,7 @@
 ├── agents/          registry.json + profiles/*.md
 ├── workflows/       custom workflows + active.json
 ├── policy/          defaults.json (hard exclusions) + project.json (custom)
-├── adapters/        agents, commands and policy hook plugin for OpenCode 2 and Claude Code
+├── adapters/        agents, commands and policy hook plugin for OpenCode 2, Claude Code and WorkBuddy AI
 ├── runs/<id>/       task artifacts
 ├── docs/            this documentation
 ├── config.json      limits, timeouts, sandbox images
@@ -126,7 +126,9 @@ Checks work at three levels:
 
 1. **core** — `policy.is_denied` in analysis, snapshots, context slices;
 2. **OpenCode** — `read`/`edit` rules + the `.opencode/plugins/sema-policy` plugin;
-3. **Claude Code** — `settings.json` deny rules + a `PreToolUse` hook.
+3. **Claude Code** — `settings.json` deny rules + a `PreToolUse` hook;
+4. **WorkBuddy AI** — `Read/Edit/Write` deny rules and a `PreToolUse` hook in
+   `.workbuddy-ai/settings.json`.
 
 ## Data
 
@@ -242,7 +244,12 @@ Project sources, the project `.git` and `.gitignore` are not modified.
   the `.opencode/plugins/sema-policy/` plugin;
 - Claude Code: `.claude/agents/sema-{worker,tester,auditor,librarian}.md`,
   `.claude/commands/sema.md` (the mentor protocol lives in the command, because the main session is primary),
-  `.claude/skills/sema/SKILL.md`.
+  `.claude/skills/sema/SKILL.md`;
+- WorkBuddy AI: `.workbuddy-ai/agents/sema-{worker,tester,auditor,librarian}.md`,
+  `.workbuddy-ai/skills/sema/SKILL.md` (the mentor protocol lives in the skill — it is the
+  `/sema` entry point), `.workbuddy-ai/settings.json` with deny rules and a `PreToolUse` hook.
+  The mentor launches subagents through the `Agent` tool: a native `sema-*` agent type when
+  available, otherwise `general-purpose` following the role file in `.workbuddy-ai/agents/`.
 
 Permissions are set in the adapters: the mentor and auditor cannot edit files, the worker and tester
 write, and only the core runs linters and tests. The mentor does not bypass the ban through
@@ -264,7 +271,10 @@ Rules in the config are only a declaration. The real blocking:
   external_directory); both call `core/hooks/guard.py`. For OpenCode 1 a compatible
   `tool.execute.before` remains;
 - **Claude Code** — `settings.json` receives `Read/Edit` deny rules and a
-  `PreToolUse` hook; on a ban the hook writes the reason to stderr and exits with code 2.
+  `PreToolUse` hook; on a ban the hook writes the reason to stderr and exits with code 2;
+- **WorkBuddy AI** — `.workbuddy-ai/settings.json` receives `Read/Edit/Write` deny rules and a
+  `PreToolUse` hook (`Read|Edit|Write|…|Bash|PowerShell`); the mentor is additionally bound
+  by the skill protocol: it does not call `Write`/`Edit` for project files and delegates to a worker.
 
 Host configs are updated with a backup in `backups/<time>/`; foreign settings
 are preserved. `policy sync` rewrites rules and hooks at any time.

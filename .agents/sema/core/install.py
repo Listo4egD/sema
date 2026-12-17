@@ -48,6 +48,8 @@ GITIGNORE_LINES = [
     ".claude/agents/sema-*",
     ".claude/commands/sema.md",
     ".claude/skills/sema/",
+    ".workbuddy-ai/agents/sema-*",
+    ".workbuddy-ai/skills/sema/",
 ]
 
 

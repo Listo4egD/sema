@@ -25,7 +25,7 @@
 ├── agents/          registry.json + profiles/*.md
 ├── workflows/       пользовательские воркфлоу + active.json
 ├── policy/          defaults.json (жёсткие исключения) + project.json (свои)
-├── adapters/        агенты, команды и плагин-хук для OpenCode 2 и Claude Code
+├── adapters/        агенты, команды и плагин-хук для OpenCode 2, Claude Code и WorkBuddy AI
 ├── runs/<ид>/       артефакты задачи
 ├── docs/            эта документация
 ├── config.json      лимиты, таймауты, образы песочницы
@@ -126,7 +126,9 @@ SSH/GPG, облачные конфиги, токены пакетных мене
 
 1. **ядро** — `policy.is_denied` в анализе, снапшотах, срезах контекста;
 2. **OpenCode** — правила `read`/`edit` + плагин `.opencode/plugins/sema-policy`;
-3. **Claude Code** — deny-правила `settings.json` + `PreToolUse`-хук.
+3. **Claude Code** — deny-правила `settings.json` + `PreToolUse`-хук;
+4. **WorkBuddy AI** — deny-правила `Read/Edit/Write` и `PreToolUse`-хук в
+   `.workbuddy-ai/settings.json`.
 
 ## Данные
 
@@ -242,7 +244,12 @@ SSH/GPG, облачные конфиги, токены пакетных мене
   плагин `.opencode/plugins/sema-policy/`;
 - Claude Code: `.claude/agents/sema-{worker,tester,auditor,librarian}.md`,
   `.claude/commands/sema.md` (протокол ментора живёт в команде, т.к. главная сессия — основная),
-  `.claude/skills/sema/SKILL.md`.
+  `.claude/skills/sema/SKILL.md`;
+- WorkBuddy AI: `.workbuddy-ai/agents/sema-{worker,tester,auditor,librarian}.md`,
+  `.workbuddy-ai/skills/sema/SKILL.md` (протокол ментора живёт в скилле — это точка входа
+  `/sema`), `.workbuddy-ai/settings.json` с deny-правилами и `PreToolUse`-хуком.
+  Ментор запускает субагентов через инструмент `Agent`: нативный тип `sema-*`, если он
+  доступен, иначе `general-purpose` с указанием файла роли из `.workbuddy-ai/agents/`.
 
 Права задаются в адаптерах: ментор и аудитор не могут править файлы, воркер и тестер
 пишут, а линтеры и тесты запускает только ядро. Ментор не обходит запрет через
@@ -264,7 +271,10 @@ shell: любая запись — через задачу и воркера, д
   external_directory); оба вызывают `core/hooks/guard.py`. Для OpenCode 1 остаётся
   совместимый `tool.execute.before`;
 - **Claude Code** — `settings.json` получает deny-правила `Read/Edit` и
-  `PreToolUse`-хук; при запрете хук пишет причину в stderr и завершается кодом 2.
+  `PreToolUse`-хук; при запрете хук пишет причину в stderr и завершается кодом 2;
+- **WorkBuddy AI** — `.workbuddy-ai/settings.json` получает deny-правила `Read/Edit/Write` и
+  `PreToolUse`-хук (`Read|Edit|Write|…|Bash|PowerShell`); ментор дополнительно связан
+  протоколом скилла: не вызывает `Write`/`Edit` для файлов проекта и делегирует воркеру.
 
 Конфиги хостов обновляются с резервной копией в `backups/<время>/`; чужие настройки
 сохраняются. `policy sync` переписывает правила и хуки в любой момент.

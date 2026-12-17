@@ -154,6 +154,8 @@ def cmd_install(args) -> int:
         say("Политика исключений:")
         if sync.get("claude"):
             say(f"  Claude Code: {sync['claude']}")
+        if sync.get("workbuddy"):
+            say(f"  WorkBuddy AI: {sync['workbuddy']}")
         if sync.get("adapters"):
             say(f"  Адаптеры хостов: {len(sync['adapters'])} файлов")
         if sync.get("backup"):
@@ -168,7 +170,7 @@ def cmd_install(args) -> int:
         say("")
         say("Система не меняет .gitignore сама — это решение пользователя.")
     say("")
-    say("Дальше — инициализация проекта. Откройте его в OpenCode 2 или Claude Code")
+    say("Дальше — инициализация проекта. Откройте его в OpenCode 2, Claude Code или WorkBuddy AI")
     say("и выполните команду:")
     say("")
     say("  /sema init")
@@ -180,11 +182,11 @@ def cmd_install(args) -> int:
     say("  1. анализирует проект: стек, структуру, команды линтеров и тестов;")
     say("  2. создаёт экспертизу под этот проект (стек-файлы — только нужные);")
     say("  3. настраивает политику исключений: секреты и ваши приватные пути;")
-    say("  4. синхронизирует правила и хуки OpenCode и Claude Code;")
+    say("  4. синхронизирует правила и хуки OpenCode, Claude Code и WorkBuddy AI;")
     say("  5. коммитит изменения в собственный git системы")
     say(f"     ({info['root']}\\.git), а не в git проекта.")
     say("")
-    say("Дальше работайте только из OpenCode 2 или Claude Code: команды ядра")
+    say("Дальше работайте только из OpenCode 2, Claude Code или WorkBuddy AI: команды ядра")
     say("запускаются автоматически, вручную Python вызывать не нужно.")
     say("")
     say("Справка и список команд:  /sema help")
@@ -250,6 +252,8 @@ def cmd_init(args) -> int:
 
     hosts = policy_mod.sync_hosts(project_root(), policy=policy_mod.Policy.for_root(project_root()))
     say(f"Claude Code: {hosts['claude']}")
+    if hosts.get("workbuddy"):
+        say(f"WorkBuddy AI: {hosts['workbuddy']}")
     say(f"Адаптеры хостов: {len(hosts.get('adapters') or [])} файлов")
     if hosts["backup"]:
         say(f"Резервная копия конфигов: {hosts['backup']}")
@@ -739,6 +743,8 @@ def cmd_policy(args) -> int:
         pol = policy_mod.Policy.for_root(project_root())
         info = policy_mod.sync_hosts(project_root(), policy=pol)
         say(f"Claude Code: {info['claude']}")
+        if info.get("workbuddy"):
+            say(f"WorkBuddy AI: {info['workbuddy']}")
         say(f"Адаптеры хостов: {len(info.get('adapters') or [])} файлов")
         if info["backup"]:
             say(f"Резервная копия: {info['backup']}")
@@ -957,9 +963,11 @@ def cmd_doctor(args) -> int:
     say(f"Воркфлоу: {len(workflows)} · активный {active.get('title')} ({active.get('id')})")
     settings = project_root() / ".claude" / "settings.json"
     plugin = project_root() / ".opencode" / "plugins" / "sema-policy" / "index.ts"
+    workbuddy = project_root() / ".workbuddy-ai" / "settings.json"
     say(
         "Хуки: "
-        f"Claude {settings.exists()}, OpenCode {plugin.exists()}"
+        f"Claude {settings.exists()}, OpenCode {plugin.exists()}, "
+        f"WorkBuddy {workbuddy.exists()}"
     )
     problems = expertise.validate_all()
     say(f"Экспертиза: {'ок' if not problems else f'{len(problems)} проблем'}")

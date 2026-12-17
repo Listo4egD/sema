@@ -3,7 +3,7 @@
 [English](README.md) · [Русский](README.ru.md)
 
 SEMA is a self-learning multi-agent system for performing tasks in a codebase.
-It runs from the **OpenCode 2** and **Claude Code** interfaces, requires no API keys
+It runs from the **OpenCode 2**, **Claude Code** and **WorkBuddy AI** interfaces, requires no API keys
 (the host provides the model) and has no external Python dependencies.
 
 ## Requirements
@@ -15,7 +15,7 @@ It runs from the **OpenCode 2** and **Claude Code** interfaces, requires no API 
 ## Installation
 
 Installation is the only step performed from a terminal. After that, all work
-happens in OpenCode 2 or Claude Code through `/sema`; the user does not need to
+happens in OpenCode 2, Claude Code or WorkBuddy AI through `/sema`; the user does not need to
 run Python or the CLI.
 
 From the system directory (PowerShell requires `.\` before the file name):
@@ -129,7 +129,7 @@ Detected stacks: php, js/ts, python, go, rust, java/kotlin, c#/c/c++, ruby, swif
 godot (GDScript). If the manifest is in a subdirectory (for example, `Prototype/project.godot`),
 `init` finds it and reports the subproject and script directories.
 
-## Working from OpenCode 2 / Claude Code
+## Working from OpenCode 2 / Claude Code / WorkBuddy AI
 
 ```
 /sema Add a REST API for orders in PHP
