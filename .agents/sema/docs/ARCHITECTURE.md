@@ -277,7 +277,10 @@ Rules in the config are only a declaration. The real blocking:
   by the skill protocol: it does not call `Write`/`Edit` for project files and delegates to a worker.
 
 Host configs are updated with a backup in `backups/<time>/`; foreign settings
-are preserved. `policy sync` rewrites rules and hooks at any time.
+are preserved. `policy sync` rewrites rules and hooks at any time. The hook command uses an
+absolute path to `guard.py`: the host may run it from its own directory rather than from the
+project root, and a relative path would make Python exit with code 2 (treated as a ban).
+`policy sync` also rewrites an already written stale hook (relative path or old matcher).
 
 ## Extension
 

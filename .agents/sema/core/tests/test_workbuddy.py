@@ -74,6 +74,89 @@ class WorkBuddyHostTest(SemaCLITestCase):
         self.assertIn("PowerShell", matchers)
         self.assertIn("Read", matchers)
 
+        # Путь к guard.py абсолютный: WorkBuddy запускает хук не из корня проекта.
+        guard = (app / ".agents" / "sema" / "core" / "hooks" / "guard.py").resolve()
+        hook_command = next(c for c in commands if "guard.py" in c)
+        self.assertIn(str(guard), hook_command)
+        self.assertNotIn("python .agents/sema", hook_command)
+
+    def test_sync_rewrites_relative_hook_to_absolute(self) -> None:
+        settings_path = self.tmp / ".workbuddy-ai" / "settings.json"
+        settings_path.parent.mkdir(parents=True)
+        settings_path.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Read|Edit",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "python .agents/sema/core/hooks/guard.py --host workbuddy",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        self.cli("policy", "sync", expect=0)
+
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        items = settings["hooks"]["PreToolUse"]
+        self.assertEqual(len(items), 1)
+        command = items[0]["hooks"][0]["command"]
+        guard = (self.root / "core" / "hooks" / "guard.py").resolve()
+        self.assertIn(str(guard), command)
+        self.assertIn("--host workbuddy", command)
+        self.assertNotIn("python .agents/sema", command)
+        self.assertIn("PowerShell", items[0]["matcher"])
+
+    def test_hook_command_works_from_foreign_cwd(self) -> None:
+        """Хост запускает хук из своего каталога — команда всё равно работает."""
+        app = self.app()
+        self.cli("install", app, expect=0)
+        settings = json.loads(
+            (app / ".workbuddy-ai" / "settings.json").read_text(encoding="utf-8")
+        )
+        command = next(
+            hook.get("command", "")
+            for item in settings["hooks"]["PreToolUse"]
+            for hook in (item.get("hooks") or [])
+            if "guard.py" in str(hook.get("command", ""))
+        )
+        foreign = self.tmp / "host-install-dir"
+        foreign.mkdir()
+
+        blocked = subprocess.run(
+            command,
+            shell=True,
+            cwd=str(foreign),
+            input=json.dumps({"tool_name": "Read", "tool_input": {"file_path": ".env"}}),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(blocked.returncode, 2, blocked.stderr)
+        self.assertIn("SEMA:", blocked.stderr)
+
+        allowed = subprocess.run(
+            command,
+            shell=True,
+            cwd=str(foreign),
+            input=json.dumps(
+                {"tool_name": "Read", "tool_input": {"file_path": "src/main.py"}}
+            ),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
     def test_workbuddy_settings_preserved_and_backed_up(self) -> None:
         app = self.app()
         settings_path = app / ".workbuddy-ai" / "settings.json"

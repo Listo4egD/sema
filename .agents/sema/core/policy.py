@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 
 from help_text import HELP_TEXT, OFFLINE_NOTE
@@ -32,21 +33,39 @@ HOST_DIRS = (
 )
 ADAPTER_KINDS = ("agents", "commands", "skills")
 
-# Конфиги хостов с deny-правилами и PreToolUse-хуком: (хост, файл, команда хука, matcher).
+# Конфиги хостов с deny-правилами и PreToolUse-хуком: (хост, файл, matcher).
 HOST_SETTINGS = (
     (
         "claude",
         Path(".claude") / "settings.json",
-        "python .agents/sema/core/hooks/guard.py --host claude",
         "Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob|Bash",
     ),
     (
         "workbuddy",
         Path(".workbuddy-ai") / "settings.json",
-        "python .agents/sema/core/hooks/guard.py --host workbuddy",
         "Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob|Bash|PowerShell",
     ),
 )
+
+
+def hook_command(project: Path, host: str) -> str:
+    """Абсолютная команда PreToolUse-хука.
+
+    Хост может запускать хук не из корня проекта (WorkBuddy запускает из каталога
+    установки), поэтому относительный путь к guard.py недопустим: python не найдёт
+    файл и вернёт код 2, который хост считает запретом и блокирует все инструменты.
+    """
+    project = Path(project).expanduser().resolve()
+    guard = (project / ".agents" / "sema" / "core" / "hooks" / "guard.py").resolve()
+    guard_arg = str(guard)
+    # Обычный `python` из PATH не привязан к версии хоста; абсолютный путь
+    # к интерпретатору — запасной вариант, если python не найден в PATH.
+    if shutil.which("python"):
+        return f'python "{guard_arg}" --host {host}'
+    python = Path(sys.executable).resolve() if sys.executable else None
+    if python is not None and python.exists():
+        return f'"{python}" "{guard_arg}" --host {host}'
+    return f'python "{guard_arg}" --host {host}'
 
 POLICY_DIR = SEMA_ROOT / "policy"
 DEFAULTS_PATH = POLICY_DIR / "defaults.json"
@@ -527,7 +546,7 @@ def validate_host_settings(project: Path) -> None:
     """Проверить настройки хостов до любых изменений проекта."""
     project = project.expanduser().resolve()
     _assert_host_paths(project)
-    for _host, relative, _command, _matcher in HOST_SETTINGS:
+    for _host, relative, _matcher in HOST_SETTINGS:
         _read_host_settings(project / relative)
 
 
@@ -536,7 +555,7 @@ def _assert_host_paths(project: Path) -> None:
         path = project / name
         if path.is_symlink():
             raise SemaError(f"Символическая ссылка в конфиге хоста запрещена: {path}")
-    for _host, relative, _command, _matcher in HOST_SETTINGS:
+    for _host, relative, _matcher in HOST_SETTINGS:
         settings = project / relative
         if settings.is_symlink():
             raise SemaError(f"Символическая ссылка вместо настроек запрещена: {settings}")
@@ -604,15 +623,24 @@ def _sync_host_settings(
     pre = hooks.get("PreToolUse")
     if not isinstance(pre, list):
         pre = []
-    exists = any(
-        isinstance(item, dict)
-        and any(
-            isinstance(hook, dict) and str(hook.get("command", "")).find("guard.py") >= 0
+    # Хук SEMA мог быть записан раньше с относительным путём или без новых
+    # инструментов — приводим его команду и matcher к актуальному виду.
+    found = False
+    for item in pre:
+        if not isinstance(item, dict):
+            continue
+        item_hooks = [
+            hook
             for hook in (item.get("hooks") or [])
-        )
-        for item in pre
-    )
-    if not exists:
+            if isinstance(hook, dict) and "guard.py" in str(hook.get("command", ""))
+        ]
+        if not item_hooks:
+            continue
+        found = True
+        for hook in item_hooks:
+            hook["command"] = command
+        item["matcher"] = matcher
+    if not found:
         pre.append(
             {
                 "matcher": matcher,
@@ -654,12 +682,12 @@ def sync_hosts(
         "claude": pol.claude_deny_rules(),
         "workbuddy": pol.workbuddy_deny_rules(),
     }
-    for host, relative, command, matcher in HOST_SETTINGS:
+    for host, relative, matcher in HOST_SETTINGS:
         settings_path = _sync_host_settings(
             project,
             backup_dir=backup_dir,
             relative=relative,
-            command=command,
+            command=hook_command(project, host),
             matcher=matcher,
             rules=rules_by_host.get(host, pol.claude_deny_rules()),
         )
