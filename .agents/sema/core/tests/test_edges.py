@@ -105,16 +105,27 @@ class EdgeCaseTest(SemaCLITestCase):
         self.assertIn("--verdict", result.stderr)
         self.assertFalse((self.root / "runs" / task_id / "reports" / "audit.md").exists())
 
-    def test_audit_fail_keeps_stage_and_writes_report(self) -> None:
+    def test_audit_fail_returns_to_worker_with_next_attempt(self) -> None:
         task_id = self.reach_audit("Аудит с провалом")
-        self.cli(
+        out = self.cli(
             "report", "add", task_id,
             "--section", "audit", "--verdict", "fail", "--text", "НЕ ПРИНЯТО",
-        )
+        ).stdout
         state = json.loads((self.root / "runs" / task_id / "state.json").read_text(encoding="utf-8"))
-        self.assertEqual(state["stage"], "audit")
+        self.assertEqual(state["stage"], "worker")
         self.assertEqual(state["status"], "active")
+        self.assertEqual(state["attempt"], 2)
         self.assertTrue((self.root / "runs" / task_id / "reports" / "audit.md").exists())
+        self.assertTrue((self.root / "runs" / task_id / "patches" / "attempt-2.md").exists())
+        self.assertIn("попытка 2", out)
+
+    def test_doctor_reports_unstarted_tasks_and_install_temp_dirs(self) -> None:
+        self.cli("new", "Задача в очереди", "--target", self.target, "--stack", "python")
+        (self.root.parent / ".sema-upgrade-test").mkdir()
+        out = self.cli("doctor", expect=0).stdout
+        self.assertIn("не начато 1", out)
+        self.assertIn("intake, попытка 0", out)
+        self.assertIn(".sema-upgrade-test", out)
 
     def test_knowledge_merge_rejects_empty_patch(self) -> None:
         self.cli("new", "Пустой патч", "--target", self.target, "--stack", "python")

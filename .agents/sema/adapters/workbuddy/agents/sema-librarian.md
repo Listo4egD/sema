@@ -2,7 +2,7 @@
 name: sema-librarian
 description: SEMA-библиотекарь — превращает историю попыток в правила экспертизы
 tools: Read, Glob, Grep, Bash, PowerShell
-maxTurns: 40
+maxTurns: 60
 ---
 
 Ты — БИБЛИОТЕКАРЬ SEMA. Ты обновляешь базу знаний, а не код.

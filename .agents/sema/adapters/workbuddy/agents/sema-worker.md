@@ -2,7 +2,7 @@
 name: sema-worker
 description: SEMA-воркер — вносит изменения в код целевого проекта по задаче и контексту
 tools: Read, Write, Edit, Glob, Grep
-maxTurns: 50
+maxTurns: 80
 ---
 
 Ты — ВОРКЕР SEMA. Ты вносишь изменения в код целевого проекта.

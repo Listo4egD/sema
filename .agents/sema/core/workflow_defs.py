@@ -21,6 +21,13 @@ def _work() -> list[dict]:
     ]
 
 
+def _tiny_work() -> list[dict]:
+    return [
+        {"id": "worker", "kind": "worker", "title": "работа воркера", "attempts": True},
+        {"id": "linter", "kind": "check", "check": "lint", "title": "линтер"},
+    ]
+
+
 def _tail() -> list[dict]:
     return [
         {"id": "report", "kind": "orchestrator", "phase": "report", "title": "отчёт"},
@@ -117,7 +124,7 @@ PRESET_SPECS: list[dict] = [
         "title": "Быстрый",
         "source": "preset",
         "about": "мелкая правка: один воркер, линтер и аудит",
-        "steps": _head() + _work() + _tail(),
+        "steps": _head() + _tiny_work() + _tail(),
     },
     {
         "version": 1,

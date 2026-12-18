@@ -40,8 +40,8 @@ mentor from "inventing" steps. The set of routes is fixed (`core/workflow_defs.p
 
 | Route | Signals | Additional steps | Budget |
 |---|---|---|---|
-| `tiny` | small local edit | — | 2 attempts, 40 lines |
-| `feature` | default, regular enhancement | — | 3 attempts, 80 lines |
+| `tiny` | small local edit | `linter` | 2 attempts, 40 lines |
+| `feature` | default, regular enhancement | `linter`, `test_writer`, `test_runner` | 3 attempts, 80 lines |
 | `design` | UI/UX, interface, mockup | `design`, `design_review` | 3 attempts, 80 lines |
 | `app` | new project, multiple layers | `architect`, `design_review` | 4 attempts, 120 lines |
 | `risky` | access, payments, secrets, migrations | `security_design`, `architect`, `design_review`, `security_review` | 5 attempts, 120 lines |
@@ -93,8 +93,12 @@ and a warning.
 Transitions are computed from the step list: the current or the next step is allowed
 (`workflow_defs.next_step`). An invalid transition is an error. A linter or test failure
 leaves the stage in place and requires `retry` with a patch. Writing an audit without
-`--verdict ok|fail` is rejected: there is no silent audit without a verdict. `infra_error`
-moves the task to `blocked`.
+`--verdict ok|fail` is rejected: there is no silent audit without a verdict. A failed audit
+(`--verdict fail`) is recorded and immediately opens the next attempt via `retry`, using the
+audit report as the error patch; when attempts are exhausted the task becomes `failed`.
+`workflow.validate` requires the system phases `intake`, `criteria`, `report`, `audit` and
+`knowledge`, so a custom workflow cannot drop audit or learning. `infra_error` moves the task
+to `blocked`. `doctor` lists active tasks that have not been started (`intake`, attempt 0).
 
 ## Parallel mode (v1)
 

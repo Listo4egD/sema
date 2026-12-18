@@ -20,7 +20,14 @@ from paths import (
     write_text,
 )
 from state import SemaError
-from toolchain import SKIP_DIRS, detect_stack
+from toolchain import (
+    SKIP_DIRS,
+    detect_stack,
+    godot_gates_info,
+    godot_gut_dir,
+    godot_project_path,
+    shell_label,
+)
 
 SOURCE_EXT = {
     ".php": "php",
@@ -342,9 +349,19 @@ def _tests(target: Path, stack: str, manifest: dict, files: list[Path]) -> dict:
         framework = "cargo test"
         command = "cargo test"
     elif stack == "godot":
-        if (target / "addons" / "gut").is_dir():
+        if godot_gut_dir(target) is not None:
             framework = "gut"
-            command = "godot --headless --path . -s addons/gut/gut_cmdln.gd"
+            command = (
+                f"godot --headless --path {godot_project_path(target)} "
+                "-s addons/gut/gut_cmdln.gd"
+            )
+        gates = godot_gates_info(target)
+        if gates:
+            framework = "гейты godot"
+            command = (
+                f"{shell_label(gates['shell'])} -NoProfile -NonInteractive "
+                f"-ExecutionPolicy Bypass -File {gates['relative']}"
+            )
 
     return {"dirs": dirs, "count": count, "framework": framework, "command": command}
 

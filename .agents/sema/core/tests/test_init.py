@@ -42,6 +42,7 @@ class InitTest(SemaCLITestCase):
             "programming/php.md",
             "testing/php.md",
             "programming/godot.md",
+            "testing/godot.md",
         ):
             path = self.root / "expertise" / rel
             if path.exists():
@@ -161,6 +162,26 @@ class InitTest(SemaCLITestCase):
         self.assertIn("res://Main.tscn", doc)
         self.assertIn("gl_compatibility", doc)
 
+
+    def test_nested_godot_gates_are_described(self) -> None:
+        proto = self.target / "Prototype"
+        proto.mkdir()
+        (proto / "project.godot").write_text("[application]\n", encoding="utf-8")
+        (proto / "build.ps1").write_text("Write-Output 'GATE_OK'\n", encoding="utf-8")
+        engine = self.target / "tools" / "godot-4.7.2"
+        engine.mkdir(parents=True)
+        (engine / "Godot_v4.7.2-stable_win64_console.exe").write_bytes(b"")
+
+        out = self.cli("init", self.target).stdout
+        self.assertIn("Стек: godot", out)
+        self.assertIn("гейты godot", out)
+        self.assertIn("Prototype/build.ps1", out)
+        self.assertNotIn("Тесты: не найдены", out)
+        self.assertNotIn("addons/gut", out)
+
+        self.cli("init", self.target, "--apply")
+        doc = (self.root / "expertise" / "testing" / "godot.md").read_text(encoding="utf-8")
+        self.assertIn("Prototype/build.ps1", doc)
 
     def test_apply_syncs_policy_and_exclusions(self) -> None:
         self._php_project()

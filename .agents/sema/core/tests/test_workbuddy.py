@@ -41,6 +41,7 @@ class WorkBuddyHostTest(SemaCLITestCase):
         self.assertIn("name: sema-worker", header)
         self.assertIn("Write", header)
         self.assertIn("Edit", header)
+        self.assertIn("maxTurns: 80", header)
 
         auditor = (app / ".workbuddy-ai" / "agents" / "sema-auditor.md").read_text(
             encoding="utf-8"
@@ -49,6 +50,21 @@ class WorkBuddyHostTest(SemaCLITestCase):
         self.assertIn("name: sema-auditor", auditor_header)
         self.assertNotIn("Write", auditor_header)
         self.assertNotIn("Edit", auditor_header)
+        self.assertIn("maxTurns: 60", auditor_header)
+
+    def test_host_protocols_share_registry_task_and_audit_fail(self) -> None:
+        app = self.app()
+        self.cli("install", app, expect=0)
+        paths = [
+            app / ".claude" / "commands" / "sema.md",
+            app / ".opencode" / "agents" / "sema-mentor.md",
+            app / ".workbuddy-ai" / "skills" / "sema" / "SKILL.md",
+        ]
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("registry match", text)
+            self.assertIn("--task <ид>", text)
+            self.assertIn("При `fail`", text)
 
     def test_install_syncs_workbuddy_policy_and_hook(self) -> None:
         app = self.app()
@@ -221,6 +237,7 @@ class WorkBuddyHostTest(SemaCLITestCase):
         header = reviewer.read_text(encoding="utf-8").split("---", 2)[1]
         self.assertIn("name: sema-analiz", header)
         self.assertNotIn("Write", header)
+        self.assertIn("maxTurns: 60", header)
 
         worker = (
             self.tmp / ".workbuddy-ai" / "agents" / "sema-migracija-dannyh.md"
@@ -229,6 +246,7 @@ class WorkBuddyHostTest(SemaCLITestCase):
         worker_header = worker.read_text(encoding="utf-8").split("---", 2)[1]
         self.assertIn("Write", worker_header)
         self.assertIn("Edit", worker_header)
+        self.assertIn("maxTurns: 80", worker_header)
 
     def test_guard_blocks_workbuddy_tool_payload(self) -> None:
         app = self.app()

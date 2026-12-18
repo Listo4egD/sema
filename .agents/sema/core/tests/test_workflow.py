@@ -100,6 +100,30 @@ class WorkflowTest(SemaCLITestCase):
         self.assertEqual(result.returncode, 5)
         self.assertIn("нет ни одного шага", result.stderr)
 
+    def test_validate_rejects_workflow_without_audit_or_knowledge(self) -> None:
+        workflows = self.root / "workflows"
+        workflows.mkdir(parents=True, exist_ok=True)
+        bad = {
+            "version": 1,
+            "id": "bad",
+            "title": "Без аудита",
+            "source": "user",
+            "steps": [
+                {"id": "intake", "kind": "orchestrator", "phase": "intake", "title": "старт"},
+                {"id": "criteria", "kind": "orchestrator", "phase": "criteria", "title": "критерии"},
+                {"id": "worker", "kind": "worker", "title": "код", "attempts": True},
+                {"id": "report", "kind": "orchestrator", "phase": "report", "title": "отчёт"},
+                {"id": "done", "kind": "orchestrator", "phase": "done", "title": "готово"},
+            ],
+        }
+        (workflows / "bad.json").write_text(
+            json.dumps(bad, ensure_ascii=False), encoding="utf-8"
+        )
+        out = self.cli("workflow", "validate", "bad", expect=None)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("audit", out.stdout)
+        self.assertIn("knowledge", out.stdout)
+
 
 if __name__ == "__main__":
     import unittest

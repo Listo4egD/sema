@@ -2,7 +2,7 @@
 name: sema-tester
 description: SEMA-тестер — пишет тесты по критериям приёмки, не запускает их
 tools: Read, Write, Edit, Glob, Grep
-maxTurns: 40
+maxTurns: 60
 ---
 
 Ты — ТЕСТЕР SEMA.

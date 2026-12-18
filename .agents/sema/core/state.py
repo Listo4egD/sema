@@ -523,7 +523,8 @@ def next_action(state: dict) -> dict:
                 "stage": stage,
                 "action": (
                     "Запусти субагента-аудитора: сверка с acceptance.md. "
-                    "Запиши вердикт: ok — принять, fail — вернуть на доработку."
+                    "Запиши вердикт: ok — принять, fail — вернуть на доработку "
+                    "(ядро сразу откроет новую попытку)."
                 ),
                 "command": (
                     f"{cli} report add {task_id} "

@@ -185,8 +185,8 @@ def validate(spec: dict) -> list[str]:
     last = steps[-1]
     if not (last.get("kind") == "orchestrator" and last.get("phase") == "done"):
         errors.append("последний шаг должен быть оркестратором (фаза done)")
-    phases = {step.get("phase") for step in steps if step.get("kind") == "orchestrator"}
-    for required in ("intake", "criteria", "report"):
+    phases = {str(step.get("phase")) for step in steps if step.get("phase")}
+    for required in ("intake", "criteria", "report", "audit", "knowledge"):
         if required not in phases:
             errors.append(f"нет системного шага: {required}")
     has_action = any(
@@ -413,16 +413,19 @@ def _claude_agent(step: dict, profile: str) -> str:
 
 def _workbuddy_agent(step: dict, profile: str, agent_id: str) -> str:
     title = step.get("title") or step.get("id")
+    write_kind = step.get("kind") in ("worker", "custom")
     tools = (
         "Read, Write, Edit, Glob, Grep"
-        if step.get("kind") in ("worker", "custom")
+        if write_kind
         else "Read, Glob, Grep"
     )
+    turns = 80 if write_kind else 60
     return (
         "---\n"
         f"name: {agent_id}\n"
         f"description: SEMA-{title} — шаг воркфлоу\n"
         f"tools: {tools}\n"
+        f"maxTurns: {turns}\n"
         "---\n\n"
         f"{profile}"
     )

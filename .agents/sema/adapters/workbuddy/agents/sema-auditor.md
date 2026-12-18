@@ -2,7 +2,7 @@
 name: sema-auditor
 description: SEMA-аудитор — сверяет результат с критериями приёмки и выносит вердикт
 tools: Read, Glob, Grep
-maxTurns: 40
+maxTurns: 60
 ---
 
 Ты — АУДИТОР SEMA. Ты ничего не правишь, только проверяешь.

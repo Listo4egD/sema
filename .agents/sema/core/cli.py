@@ -94,6 +94,13 @@ def print_action(task: Task) -> None:
         say(f"Вопрос пользователю: {action['question']}")
 
 
+def _excerpt(result: dict, text: str) -> str:
+    """Сырой вывод для команд с raw_log, иначе последние строки."""
+    if result.get("raw_log"):
+        return toolchain.head(text)
+    return toolchain.tail(text)
+
+
 def render_results(results: list[dict], status: str, extra_hint: str = "") -> str:
     lines = [f"## Результат: {toolchain.status_label(status)}", "", "## Команды"]
     for result in results:
@@ -110,12 +117,12 @@ def render_results(results: list[dict], status: str, extra_hint: str = "") -> st
         lines.append(f"### {result['name']} (код {result['code']})")
         if result["out"].strip():
             lines.append("```")
-            lines.append(toolchain.tail(result["out"]))
+            lines.append(_excerpt(result, result["out"]))
             lines.append("```")
         if result["err"].strip():
             lines.append("stderr:")
             lines.append("```")
-            lines.append(toolchain.tail(result["err"]))
+            lines.append(_excerpt(result, result["err"]))
             lines.append("```")
     if status == "infra":
         lines.append("")
@@ -914,7 +921,11 @@ def cmd_report(args) -> int:
             say("")
             print_action(task)
         else:
-            say("Аудит не пройден — нужен патч и новая попытка.")
+            attempt = task.retry(body, reason="аудит не пройден")
+            say(f"Аудит не пройден — задача возвращена на доработку (попытка {attempt}).")
+            say(f"Патч: {task.path('patches', f'attempt-{attempt}.md')}")
+            say("")
+            print_action(task)
         return OK
     if args.section == "findings":
         path = reports.findings(task, body)
@@ -981,6 +992,25 @@ def cmd_doctor(args) -> int:
         )
     for problem in problems:
         say(f"  {problem}")
+    rows = list_tasks()
+    active_rows = [row for row in rows if row.get("status") in ("active", "blocked")]
+    unstarted = [
+        row for row in active_rows
+        if row.get("stage") == "intake" and int(row.get("attempt") or 0) == 0
+    ]
+    say(f"Задачи: {len(rows)} · активных {len(active_rows)} · не начато {len(unstarted)}")
+    if unstarted:
+        shown = ", ".join(str(row["id"]) for row in unstarted[:5])
+        more = f" и ещё {len(unstarted) - 5}" if len(unstarted) > 5 else ""
+        say(f"  Не начаты (intake, попытка 0): {shown}{more}")
+    temp_dirs = sorted(
+        path.name
+        for pattern in (".sema-upgrade-*", ".sema-stage-*", ".sema-old-*")
+        for path in SEMA_ROOT.parent.glob(pattern)
+    )
+    if temp_dirs:
+        more = f" и ещё {len(temp_dirs) - 5}" if len(temp_dirs) > 5 else ""
+        say(f"  Временные каталоги установки: {', '.join(temp_dirs[:5])}{more}")
     return OK
 
 

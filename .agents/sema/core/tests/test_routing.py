@@ -114,6 +114,12 @@ class AutoRouteTest(SemaCLITestCase):
         self.assertIn("проверка дизайна", design.stdout)
         self.assertIn("аудит", design.stdout)
 
+        tiny = self.cli("workflow", "show", "tiny", expect=0)
+        self.assertIn("линтер", tiny.stdout)
+        self.assertNotIn("запуск тестов", tiny.stdout)
+        feature = self.cli("workflow", "show", "feature", expect=0)
+        self.assertIn("запуск тестов", feature.stdout)
+
     def test_risky_route_cannot_be_downgraded_by_workflow_switch(self) -> None:
         self.cli(
             "new", "Добавь авторизацию через OAuth", "--auto",

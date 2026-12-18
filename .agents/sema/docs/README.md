@@ -301,7 +301,8 @@ the list and asks which one to work on. Free text without a command is treated a
 3. The core assembles context only from the needed expertise files and design artifacts.
 4. A worker edits the target project code.
 5. The core runs linters, then tests. Failure → error patch → new attempt.
-6. An auditor compares the result against the frozen criteria.
+6. An auditor compares the result against the frozen criteria. If the verdict is `fail`,
+   the core records it and starts the next attempt with the audit report as the patch.
 7. A librarian turns errors into rules and appends them to `expertise/`.
    When a file hits its limit, older rules go to `expertise/.archive/`.
 
