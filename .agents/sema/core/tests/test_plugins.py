@@ -562,6 +562,130 @@ class ProjectAdapterTest(SemaCLITestCase):
         data = json.loads((self.root / "project" / "adapter.json").read_text(encoding="utf-8"))
         self.assertEqual(data["findings"]["commands"], {})
 
+    def test_same_stack_components_aggregate_in_adapter_and_catalog(self) -> None:
+        for name in ("ServiceA", "ServiceB"):
+            component = self.target / name
+            component.mkdir()
+            (component / "requirements.txt").write_text("", encoding="utf-8")
+            (component / "main.py").write_text("print(1)\n", encoding="utf-8")
+
+        self.cli("init", self.target, "--apply")
+        adapter_path = self.root / "project" / "adapter.json"
+        data = json.loads(adapter_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["stack"], "python")
+        self.assertEqual(data["primary_stack"], "python")
+        self.assertEqual(
+            [item["id"] for item in data["components"]],
+            ["python:ServiceA", "python:ServiceB"],
+        )
+        for name, item in zip(("ServiceA", "ServiceB"), data["components"]):
+            self.assertEqual(item["root"], name)
+            lint = item["capabilities"]["lint"]
+            self.assertTrue(lint)
+            self.assertEqual(
+                Path(lint[0]["cwd"]).resolve(), (self.target / name).resolve()
+            )
+
+        report = json.loads(
+            self._py(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                f"sys.path.insert(0, {str(self.root / 'core')!r})\n"
+                "import project_adapter, toolchain\n"
+                f"target = Path({str(self.target)!r})\n"
+                "data = project_adapter.load()\n"
+                "found, saved = project_adapter.commands(data, 'lint', 'python')\n"
+                "cwd = lambda items: [str(Path(cmd['cwd']).resolve()) for cmd in items]\n"
+                "print(json.dumps({"
+                "'found': found, "
+                "'saved_cwds': cwd(saved), "
+                "'saved_names': [cmd['name'] for cmd in saved], "
+                "'explicit_cwds': cwd(toolchain.linters(target, 'python')), "
+                "'detected_cwds': cwd(toolchain.linters(target, '')), "
+                "'detected_names': [cmd['name'] for cmd in toolchain.linters(target, '')]"
+                "}, ensure_ascii=False))\n"
+            )
+        )
+        expected_cwds = [
+            str((self.target / "ServiceA").resolve()),
+            str((self.target / "ServiceB").resolve()),
+        ]
+        self.assertTrue(report["found"])
+        self.assertEqual(report["saved_cwds"], expected_cwds)
+        self.assertEqual(report["saved_names"], ["compileall", "compileall"])
+        self.assertEqual(report["explicit_cwds"], expected_cwds)
+        self.assertEqual(report["detected_cwds"], expected_cwds)
+        self.assertEqual(report["detected_names"], ["compileall", "compileall"])
+
+        for name in ("ServiceA", "ServiceB"):
+            script = (
+                "import pathlib; "
+                f"assert pathlib.Path.cwd().name == {name!r}; "
+                f"print('{name}-ok')"
+            )
+            payload = {
+                "name": f"{name} sentinel",
+                "argv": [sys.executable, "-c", script],
+            }
+            self.cli(
+                "adapter",
+                "command",
+                "replace",
+                "--target",
+                self.target,
+                "--stack",
+                "python",
+                "--component",
+                name,
+                "--kind",
+                "lint",
+                "--file",
+                "-",
+                stdin=json.dumps(payload),
+            )
+
+        runtime = json.loads(
+            self._py(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                f"sys.path.insert(0, {str(self.root / 'core')!r})\n"
+                "import toolchain\n"
+                f"target = Path({str(self.target)!r})\n"
+                "commands = toolchain.linters(target, 'python')\n"
+                "results = toolchain.run_all(commands, target)\n"
+                "print(json.dumps({"
+                "'status': toolchain.classify(results), "
+                "'outs': [result['out'].strip() for result in results], "
+                "'names': [cmd['name'] for cmd in commands]"
+                "}, ensure_ascii=False))\n"
+            )
+        )
+        self.assertEqual(runtime["status"], "pass")
+        self.assertEqual(runtime["outs"], ["ServiceA-ok", "ServiceB-ok"])
+        self.assertEqual(
+            runtime["names"], ["ServiceA sentinel", "ServiceB sentinel"]
+        )
+
+        data = json.loads(adapter_path.read_text(encoding="utf-8"))
+        data["provenance"]["catalog"] = "stale"
+        adapter_path.write_text(json.dumps(data), encoding="utf-8")
+        fallback = json.loads(
+            self._py(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                f"sys.path.insert(0, {str(self.root / 'core')!r})\n"
+                "import toolchain\n"
+                f"target = Path({str(self.target)!r})\n"
+                "commands = toolchain.linters(target, 'python')\n"
+                "print(json.dumps({"
+                "'names': [cmd['name'] for cmd in commands], "
+                "'cwds': [str(Path(cmd['cwd']).resolve()) for cmd in commands]"
+                "}, ensure_ascii=False))\n"
+            )
+        )
+        self.assertEqual(fallback["names"], ["compileall", "compileall"])
+        self.assertEqual(fallback["cwds"], expected_cwds)
+
     def test_adapter_show_without_adapter_and_doctor(self) -> None:
         out = self.cli("adapter", "show", "--target", self.target).stdout
         self.assertIn("не сгенерирован", out)

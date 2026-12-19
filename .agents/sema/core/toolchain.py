@@ -126,6 +126,13 @@ def _policy_for(target: Path):
         return None
 
 
+def _with_component_cwd(command: dict, root: Path) -> dict:
+    item = dict(command)
+    if not item.get("cwd"):
+        item["cwd"] = str(root)
+    return item
+
+
 def catalog_commands(
     target: Path,
     stack: str,
@@ -139,14 +146,23 @@ def catalog_commands(
     commands: list[dict] = []
     if stack and plugins.plugin(stack) is not None:
         roots = plugins.roots_for(stack, target)
-        plugin_target = (
-            plugins.component_target(stack, target, roots[0]) if roots else target
-        )
         pol = policy if policy is not None else _policy_for(target)
-        descriptor = plugins.describe(stack, plugin_target, policy=pol)
-        commands.extend(
-            plugins.commands(stack, plugin_target, kind, descriptor, policy=pol)
-        )
+        if len(roots) > 1:
+            for root in roots:
+                descriptor = plugins.describe(stack, root, policy=pol)
+                for command in plugins.commands(
+                    stack, root, kind, descriptor, policy=pol
+                ):
+                    if isinstance(command, dict):
+                        commands.append(_with_component_cwd(command, root))
+        else:
+            plugin_target = (
+                plugins.component_target(stack, target, roots[0]) if roots else target
+            )
+            descriptor = plugins.describe(stack, plugin_target, policy=pol)
+            commands.extend(
+                plugins.commands(stack, plugin_target, kind, descriptor, policy=pol)
+            )
     if kind == "test":
         core_tests = _core_tests_command(target)
         if core_tests:
@@ -169,7 +185,10 @@ def commands(
 
         data = project_adapter.fresh_for(target)
         if data is not None:
-            found, saved = project_adapter.commands(data, kind, stack)
+            selected_stack = stack or str(
+                data.get("stack") or data.get("primary_stack") or ""
+            ).strip().lower()
+            found, saved = project_adapter.commands(data, kind, selected_stack)
             if found:
                 return saved
     except Exception:

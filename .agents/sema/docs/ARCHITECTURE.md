@@ -267,6 +267,13 @@ the universal runner; command `env` is passed both to subprocesses and to Docker
 containers via `-e`. Findings do not affect provenance: a stale catalog or schema
 still invalidates the adapter until refreshed.
 
+Components that share one stack stay separate adapter components with their own
+roots and default `cwd`. At runtime `toolchain.commands` aggregates `lint`/`test`
+commands across all components of the requested stack in adapter order; when stack
+detection is empty it uses the adapter's primary stack. The plugin-catalog fallback
+aggregates the same way over all `locate` roots, so checks keep covering every
+component even without a fresh adapter.
+
 Mode `auto`: docker if the daemon is running and the adapter/plugin provides an image
 for the stack; otherwise `subprocess` with a timeout. An image configured in
 `config.json → sandbox.images` still overrides the plugin value. A tool launch error

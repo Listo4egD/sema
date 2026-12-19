@@ -323,6 +323,10 @@ def _clean_command(command: dict, kind: str, root: Path, relative: str) -> dict:
     item["name"] = _display_name(str(item["name"]), root, relative)
     if item.get("cwd"):
         item["cwd"] = str(item["cwd"])
+    elif relative != ".":
+        # Несколько компонентов одного стека получают свой корень при вызове
+        # плагина, и команда без явного cwd всё равно должна исполняться в нём.
+        item["cwd"] = str(root)
     return item
 
 
@@ -399,7 +403,11 @@ def build(
             override = overrides.get(kind)
             if not isinstance(override, dict):
                 continue
-            recorded = copy.deepcopy(override.get("commands") or [])
+            recorded = [
+                _clean_command(command, kind, root, relative)
+                for command in (override.get("commands") or [])
+                if isinstance(command, dict)
+            ]
             if override.get("mode") == "replace":
                 capabilities[kind] = recorded
             else:
@@ -413,8 +421,10 @@ def build(
             except Exception:
                 core_tests = None
             if core_tests:
+                core_command = dict(core_tests)
+                core_command.setdefault("cwd", str(target))
                 capabilities["test"] = list(capabilities.get("test") or []) + [
-                    _clean_command(core_tests, "test", root, relative)
+                    _clean_command(core_command, "test", root, relative)
                 ]
 
         image = str(descriptor.get("sandbox_image") or plugins.sandbox_image(plugin_id) or "")
@@ -885,13 +895,32 @@ def findings_stats(data: dict) -> dict:
     }
 
 
+def components(data: dict, stack: str = "") -> list[dict]:
+    """Все компоненты адаптера; при стеке — только компоненты этого стека."""
+    items = [
+        item for item in (data.get("components") or []) if isinstance(item, dict)
+    ]
+    if not str(stack or "").strip():
+        return items
+    wanted = _canonical_stack(stack)
+    return [
+        item
+        for item in items
+        if _canonical_stack(str(item.get("stack") or "")) == wanted
+    ]
+
+
 def component(data: dict, stack: str = "") -> dict | None:
     components = [item for item in (data.get("components") or []) if isinstance(item, dict)]
     if not components:
         return None
-    wanted = (stack or "").strip().lower()
+    wanted = _canonical_stack(stack)
     if wanted:
-        matching = [item for item in components if str(item.get("stack") or "").lower() == wanted]
+        matching = [
+            item
+            for item in components
+            if _canonical_stack(str(item.get("stack") or "")) == wanted
+        ]
         if not matching:
             return None
         for item in matching:
@@ -905,17 +934,30 @@ def component(data: dict, stack: str = "") -> dict | None:
 
 
 def commands(data: dict, kind: str, stack: str = "") -> tuple[bool, list[dict]]:
-    """Вернуть (найден_ли_компонент, команды) из адаптера."""
-    item = component(data, stack)
-    if item is None:
-        return False, []
-    capabilities = item.get("capabilities") or {}
-    if not isinstance(capabilities, dict):
-        return True, []
-    selected = capabilities.get(kind)
-    if not isinstance(selected, list):
-        return True, []
-    return True, [copy.deepcopy(entry) for entry in selected if isinstance(entry, dict)]
+    """Вернуть (найден_ли_компонент, команды) из адаптера.
+
+    Если стек не задан, берётся основной компонент. Если задан — команды всех
+    компонентов этого стека собираются по порядку адаптера.
+    """
+    if str(stack or "").strip():
+        selected = components(data, stack)
+        if not selected:
+            return False, []
+    else:
+        item = component(data)
+        if item is None:
+            return False, []
+        selected = [item]
+    result: list[dict] = []
+    for item in selected:
+        capabilities = item.get("capabilities") or {}
+        if not isinstance(capabilities, dict):
+            continue
+        entries = capabilities.get(kind)
+        if not isinstance(entries, list):
+            continue
+        result.extend(copy.deepcopy(entry) for entry in entries if isinstance(entry, dict))
+    return True, result
 
 
 def image_for(data: dict, stack: str = "") -> str:
