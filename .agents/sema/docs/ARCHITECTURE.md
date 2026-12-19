@@ -19,8 +19,10 @@
 ```
 .agents/sema/
 ├── core/            core (Python stdlib): cli, state, workflow, workflow_defs,
-│                    policy, parallel, expertise, registry, toolchain, snapshots,
-│                    reports, install, analyze + hooks/ + tests/
+│                    policy, plugins, project_adapter, parallel, expertise, registry,
+│                    toolchain, snapshots, reports, install, analyze + hooks/ + tests/
+├── plugins/         technology adapters: detection, analysis and check commands
+├── project/         generated project adapter: adapter.json (deterministic checks)
 ├── expertise/       knowledge library: index.md + programming/ testing/ design/
 ├── agents/          registry.json + profiles/*.md
 ├── workflows/       custom workflows + active.json
@@ -28,9 +30,13 @@
 ├── adapters/        agents, commands and policy hook plugin for OpenCode 2, Claude Code and WorkBuddy AI
 ├── runs/<id>/       task artifacts
 ├── docs/            this documentation
-├── config.json      limits, timeouts, sandbox images
+├── config.json      limits and timeouts
 └── sema / sema.cmd  launchers
 ```
+
+The core has no technology branches: stack names, manifests, linters and test
+commands live in `plugins/`. `plugins/languages.py` only extends file-extension
+statistics and is not a project adapter (`ADAPTER = False`).
 
 ## Routing and workflows
 
@@ -119,10 +125,15 @@ parallel. The decision is recorded in `state.json → execution`:
 
 `policy/defaults.json` — the hard list of secrets: `.env`, keys and certificates,
 SSH/GPG, cloud configs, package manager tokens, `appsettings*.json`,
-`google-services.json`, `terraform.tfvars`, `export_presets.cfg`, `.git/config`,
-database files, etc. Only safe examples (`*.env.example`, `*.pub`) are allowed.
+`google-services.json`, `terraform.tfvars`, `.git/config`, database files, etc.
+Only safe examples (`*.env.example`, `*.pub`) are allowed.
 
-Effective policy = `defaults.json` ∪ `policy/project.json` ∪ `runs/<id>/policy.json`.
+Technology-specific exclusions (for example export presets of a game engine) are
+declared by plugins (`POLICY_DENY`) and land in the generated project adapter.
+The core adds them to the defaults; `defaults.json` keeps only universal secrets.
+
+Effective policy = `defaults.json` ∪ plugin/adapter patterns ∪ `policy/project.json`
+∪ `runs/<id>/policy.json`.
 All paths are treated relative to the **project root**; escaping above the root is forbidden.
 Task exclusions are set relative to `--target` and cannot escape the root.
 
@@ -200,21 +211,35 @@ and finding criteria. A profile may strengthen stack rules, but not weaken them.
 
 ## Sandbox and checks
 
-`toolchain.py` determines the stack by project markers and assembles commands only from available
-tools:
+The core (`core/toolchain.py`) is a universal runner: it starts processes, applies
+timeouts and sandbox mode, and classifies `pass/fail/infra/skipped`. It does not know
+stacks or tools.
 
-| Stack | Linters | Tests |
-|---|---|---|
-| python | `compileall`, `ruff`, `mypy` (if present) | `pytest` or `unittest` |
-| php | `php -l` per file | `phpunit`, `artisan test` |
-| js/ts | `tsc --noEmit`, `eslint` | `npm test` |
-| go | `gofmt -l`, `go vet` | `go test ./...` |
-| rust | `cargo check` | `cargo test` |
-| godot | `godot --headless --quit` (if the binary exists) | `gut`, if `addons/gut` is installed |
+Check commands come from two layers:
 
-Mode `auto`: docker if the daemon is running and an image is configured for the stack; otherwise
-`subprocess` with a timeout. A tool launch error is classified as `infra`, not as a code failure.
-Commands do not read paths forbidden by policy (for example, `php -l` skips secrets).
+1. **Generated project adapter** — `<SEMA_ROOT>/project/adapter.json`. It records the
+   target, the primary stack, every project component, deterministic `lint`/`test`
+   commands, the sandbox image and policy exclusions. The adapter carries provenance
+   (schema version, plugin versions and digests, catalog fingerprint).
+2. **Plugin catalog in memory** — `plugins/<id>.py` is the fallback when the adapter is
+   absent, belongs to another target or is stale. It is also the source used by
+   `init --apply` and `adapter refresh` to materialize the adapter.
+
+A plugin declares its own markers, manifests, linters, tests and tools. Current
+catalog: PHP, Go, JS/TS, Python, Rust, Java/Kotlin and Godot. A plugin without a
+matching tool reports no command instead of inventing a check.
+
+The adapter is refreshed by `init --apply`, by reinstall (`install --force`) and by
+`adapter refresh`. `adapter show` prints components and state, `adapter validate`
+fails when the adapter is missing or stale. The runtime treats a stale adapter as
+absent and falls back to the catalog, so checks keep working after an update until
+the adapter is regenerated.
+
+Mode `auto`: docker if the daemon is running and the adapter/plugin provides an image
+for the stack; otherwise `subprocess` with a timeout. An image configured in
+`config.json → sandbox.images` still overrides the plugin value. A tool launch error
+is classified as `infra`, not as a code failure. Commands do not read paths forbidden
+by policy (for example, a per-file syntax check skips secrets).
 
 ## Installation guarantees
 
@@ -229,10 +254,12 @@ Project sources, the project `.git` and `.gitignore` are not modified.
 - Rollback returns preserved paths by renaming, so it also works for
   read-only files and `.git` objects.
 - `--force` preserves `runs/`, `workflows/`, `policy/project.json`, `expertise/`,
-  `agents/registry.json`, `config.json`, `backups/`, as well as user files
-  inside `.agents/sema` that are not part of the distribution. Profiles absent from the fresh
-  distribution are preserved; system profiles are updated, their previous version goes
-  to `backups/<time>/profiles/`.
+  `agents/registry.json`, `config.json`, `project/` (including the generated adapter),
+  `backups/`, as well as user files inside `.agents/sema` that are not part of the distribution.
+  Profiles absent from the fresh distribution are preserved; system profiles are updated, their
+  previous version goes to `backups/<time>/profiles/`. After the files are in place the installed
+  copy regenerates `project/adapter.json` from the fresh plugin catalog; the live adapter is
+  therefore refreshed by reinstall without touching task data.
 - Overwritten host files are copied to `.agents/sema/backups/<time>/hosts/`.
 - Invalid `.claude/settings.json`, symbolic links in `.agents`, overlapping source and
   destination, and installation into a drive root are rejected.
@@ -293,8 +320,10 @@ project root, and a relative path would make Python exit with code 2 (treated as
 - **Project profile:** `init` analyzes the project deterministically (without an LLM) and creates
   `expertise/project.md`, `expertise/testing/<stack>.md` and, if the stack file is missing,
   `expertise/programming/<stack>.md`. The `project` domain is always added to the context slice.
-- **New linter/test:** add a rule in `core/toolchain.py` (tool availability is checked
-  automatically).
+- **New linter/test/technology:** add a plugin module in `plugins/` implementing the contract
+  documented in `core/plugins.py` and refresh the project adapter (`init --apply`,
+  `install --force`, `adapter refresh`). Tool availability is checked by the plugin at
+  command assembly time; the core only runs the recorded commands.
 - **New workflow:** `workflow set --name "<name>" --file -`; the core generates missing
   subagents and saves a snapshot in each new task.
 - **New step type:** add `kind`/`phase` in `core/workflow_defs.py` and handling in
@@ -309,5 +338,6 @@ project root, and a relative path would make Python exit with code 2 (treated as
 - Parallelism only for read-only steps; code writing is always sequential.
 - No automatic screenshot testing (`manual` mode: the user attaches a screenshot;
   `auto` is reserved).
-- Docker mode works, but images for stacks are configured manually in `config.json`.
+- Docker mode works when the daemon is available; images come from plugins/adapter and
+  can still be overridden in `config.json → sandbox.images`.
 - The policy checks paths and commands; it does not analyze file contents for secrets.

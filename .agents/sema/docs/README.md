@@ -95,12 +95,14 @@ enters the context of every task — the worker immediately knows the stack, str
 Stack files are created **on demand**: no Go project — no `programming/go.md`.
 Existing files are not overwritten (`--force` overwrites them).
 
-`init --apply` also synchronizes OpenCode/Claude Code rules and hooks with the policy.
+`init --apply` also generates the deterministic project check adapter
+(`project/adapter.json`) and synchronizes OpenCode/Claude Code rules and hooks with the policy.
 
 Reinstallation is a maintenance operation, also performed from a terminal:
 `sema.cmd install D:\Projects\myapp --force`. It does not lose data:
 `runs/`, `workflows/`, `policy/project.json`, `expertise/`, agent profiles and registry,
-`config.json` and `backups/` are preserved and put back in place. System profiles are
+`config.json` and `backups/` are preserved and put back in place; the project adapter
+is regenerated from the fresh plugin catalog. System profiles are
 updated together with the system, their previous version stays in `backups/`; profiles
 you created are not touched. Run reinstallation from the original SEMA distribution,
 not from an already installed project copy.
@@ -279,6 +281,7 @@ an internal layer: the user does not call them.
 | `/sema policy check <path>` | check a path |
 | `/sema policy sync` | rewrite host rules and hooks |
 | `/sema init` | project analysis, expertise, policy |
+| `/sema adapter show\|refresh\|validate` | generated project check adapter |
 | `/sema snapshot` | snapshot project files |
 | `/sema rollback --to N` | roll files back to an attempt snapshot |
 | `/sema fork --at N` | branch work from an attempt |
@@ -316,6 +319,8 @@ are blocked at the host level, not just by words in the prompt.
 .agents/sema/agents/       worker profiles and success statistics
 .agents/sema/workflows/    custom workflows
 .agents/sema/policy/       default and project exclusions
+.agents/sema/plugins/      technology adapters (detection, checks, exclusions)
+.agents/sema/project/      generated deterministic adapter for this project
 .agents/sema/runs/<id>/    task: checklist, criteria, design artifacts, context, reports
 ```
 
@@ -341,8 +346,9 @@ The policy is a single source of truth for the core and the hosts:
 
 - **defaults** (`policy/defaults.json`) — always enabled: `.env*`, `*.pem`, `*.key`,
   `.ssh/*`, `.aws/*`, `.npmrc`, `.pypirc`, `.git/config`, `appsettings*.json`,
-  `google-services.json`, `terraform.tfvars`, `*.tfstate`, `export_presets.cfg`,
-  `*.sqlite`, `*.db` and other secrets;
+  `google-services.json`, `terraform.tfvars`, `*.tfstate`,
+  `*.sqlite`, `*.db` and other universal secrets; technology-specific patterns
+  (for example, engine export presets) come from plugins and the project adapter;
 - **project exclusions** (`policy/project.json`) — added through `init --exclude`
   or `/sema policy add`; only relative paths inside the project root;
 - **task exclusions** (`runs/<id>/policy.json`) — relative to `--target`,

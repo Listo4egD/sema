@@ -10,11 +10,6 @@
   "snapshot_max_total_bytes": 20971520,
   "sandbox": {
     "mode": "auto",
-    "images": {
-      "php": "php:8.3-cli",
-      "python": "python:3.12-slim",
-      "js": "node:22-slim",
-      "go": "golang:1.23"
-    }
+    "images": {}
   }
 }

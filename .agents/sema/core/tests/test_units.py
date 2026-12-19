@@ -18,6 +18,7 @@ import analyze  # noqa: E402
 import cli  # noqa: E402
 import expertise  # noqa: E402
 import paths  # noqa: E402
+import plugins  # noqa: E402
 import registry  # noqa: E402
 import toolchain  # noqa: E402
 import workflow_defs as wf  # noqa: E402
@@ -664,13 +665,18 @@ class EnvironmentFailureTest(unittest.TestCase):
     def _run(self, *, out: str = "", err: str = "", code: int = 1) -> dict:
         proc = mock.Mock(returncode=code)
         proc.communicate.return_value = (out, err)
+        godot = plugins.plugin("godot").module
+        command = {
+            "name": "Prototype/build.ps1 (гейты godot)",
+            "argv": ["pwsh", "-File", "build.ps1"],
+            "kind": "test",
+            "infra_markers": list(godot.GODOT_INFRA_MARKERS),
+            "fail_markers": list(godot.GODOT_FAIL_MARKERS),
+        }
         with mock.patch.object(toolchain, "load_config", return_value={}), mock.patch.object(
             toolchain.subprocess, "Popen", return_value=proc
         ):
-            return toolchain.run_command(
-                {"name": "Prototype/build.ps1 (гейты godot)", "argv": ["pwsh", "-File", "build.ps1"], "kind": "test"},
-                self.tmp,
-            )
+            return toolchain.run_command(command, self.tmp)
 
     def test_missing_export_templates_is_infra(self) -> None:
         result = self._run(

@@ -12,17 +12,27 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 import policy as policy_mod
 from help_text import HELP_TEXT
-from paths import SEMA_ROOT, now_iso, read_json, read_text, write_json, write_text
+from paths import (
+    SEMA_ROOT,
+    no_window_kwargs,
+    now_iso,
+    read_json,
+    read_text,
+    write_json,
+    write_text,
+)
 from snapshots import git_init
 from state import SemaError
 
 IGNORE = shutil.ignore_patterns(
-    ".git", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "runs", ".mypy_cache"
+    ".git", "__pycache__", "*.pyc", "*.pyo", ".*_cache", "runs"
 )
 
 # Что нельзя потерять при переустановке: история системы, результаты задач,
@@ -37,6 +47,7 @@ PRESERVE = (
     "policy/project.json",
     "expertise",
     "config.json",
+    "project",
 )
 
 GITIGNORE_LINES = [
@@ -80,7 +91,6 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
         raise SemaError(
             f"SEMA уже установлена: {dst}. Используй --force для переустановки."
         )
-    pol = policy_mod.Policy.for_root(project)
     policy_mod.validate_host_settings(project)
 
     preserved: list[str] = []
@@ -144,6 +154,8 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
 
     git_ok = git_init(dst)
 
+    adapter = _refresh_adapter(dst, project)
+    pol = policy_mod.Policy.for_root(project)
     hosts = policy_mod.sync_hosts(project, policy=pol, help_text=HELP_TEXT)
 
     return {
@@ -152,10 +164,49 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
         "git": git_ok,
         "preserved": preserved,
         "adapters": hosts.get("adapters") or [],
+        "adapter": adapter,
         "ignored": is_ignored(project),
         "gitignore_lines": GITIGNORE_LINES,
         "policy_sync": hosts,
     }
+
+
+def _refresh_adapter(dst: Path, project: Path) -> dict:
+    """Перегенерировать адаптер установленной копией, не ломая установку."""
+    cli = dst / "core" / "cli.py"
+    adapter_path = dst / "project" / "adapter.json"
+    if not cli.exists():
+        return {"path": str(adapter_path), "fresh": False, "reason": "нет core/cli.py"}
+    try:
+        env = dict(os.environ)
+        env["SEMA_ROOT"] = str(dst)
+        env["PYTHONIOENCODING"] = "utf-8"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(cli),
+                "adapter",
+                "refresh",
+                "--target",
+                str(project),
+            ],
+            cwd=str(project),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            shell=False,
+            env=env,
+            **no_window_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"path": str(adapter_path), "fresh": False, "reason": f"ошибка запуска: {exc}"}
+    if proc.returncode == 0 and adapter_path.exists():
+        return {"path": str(adapter_path), "fresh": True, "reason": ""}
+    detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+    reason = detail[-1] if detail else f"код {proc.returncode}"
+    return {"path": str(adapter_path), "fresh": False, "reason": reason}
 
 
 def _is_inside(path: Path, root: Path) -> bool:

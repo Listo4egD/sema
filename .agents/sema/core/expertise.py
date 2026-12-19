@@ -105,19 +105,10 @@ def ensure_index_row(rel_path: str) -> str:
 
 
 def normalize_stack(value: str) -> str:
+    import plugins
+
     normalized = (value or "").strip().lower()
-    return _STACK_ALIASES.get(normalized, normalized)
-
-
-_STACK_ALIASES = {
-    "ts": "js",
-    "typescript": "js",
-    "javascript": "js",
-    "node": "js",
-    "nodejs": "js",
-    "golang": "go",
-    "py": "python",
-}
+    return plugins.aliases().get(normalized, normalized)
 
 
 def match(

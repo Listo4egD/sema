@@ -9,7 +9,9 @@ from pathlib import Path
 import analyze as analyze_mod
 import expertise
 import parallel as parallel_mod
+import plugins
 import policy as policy_mod
+import project_adapter
 import registry as registry_mod
 import reports
 import routing
@@ -155,6 +157,10 @@ def cmd_install(args) -> int:
     say("Адаптеры:")
     for item in info["adapters"]:
         say(f"  {item}")
+    adapter = info.get("adapter") or {}
+    if adapter:
+        state = "актуален" if adapter.get("fresh") else adapter.get("reason") or "не сгенерирован"
+        say(f"  Адаптер проекта: {adapter.get('path', '')} ({state})")
     say("")
     sync = info.get("policy_sync") or {}
     if sync:
@@ -264,6 +270,12 @@ def cmd_init(args) -> int:
     say(f"Адаптеры хостов: {len(hosts.get('adapters') or [])} файлов")
     if hosts["backup"]:
         say(f"Резервная копия конфигов: {hosts['backup']}")
+
+    adapter = project_adapter.refresh(target, policy=policy_mod.Policy.for_root(target))
+    say(
+        "Адаптер проекта: "
+        f"{project_adapter.ADAPTER_PATH} · компонентов {len(adapter.get('components') or [])}"
+    )
 
     committed = snapshots.git_commit(f"init: экспертиза проекта {analysis['name']}")
     say(f"Коммит: {'да' if committed else 'нет (git недоступен)'}")
@@ -485,10 +497,17 @@ def _prepare_checks(args, check: str, label: str):
     return task, target, stack
 
 
-def _sandbox(task: Task, stack: str) -> tuple[str, str]:
+def _sandbox(task: Task, stack: str, target: Path) -> tuple[str, str]:
     cfg = load_config()
     mode = str(task.flags.get("sandbox") or "auto")
-    image = (cfg.get("sandbox", {}).get("images") or {}).get(stack, "")
+    images = cfg.get("sandbox", {}).get("images") or {}
+    image = str(images.get(stack, "") or "")
+    if not image:
+        data = project_adapter.fresh_for(target)
+        if data is not None:
+            image = project_adapter.image_for(data, stack)
+    if not image:
+        image = plugins.sandbox_image(stack)
     if mode == "auto":
         mode = "docker" if image and toolchain.docker_ready() else "subprocess"
     return mode, image
@@ -507,7 +526,7 @@ def cmd_lint(args) -> int:
         print_action(task)
         return SKIPPED
 
-    mode, image = _sandbox(task, stack)
+    mode, image = _sandbox(task, stack, target)
     say(f"Песочница: {mode}")
     results = toolchain.run_all(commands, target, sandbox=mode, image=image)
     status = toolchain.classify(results)
@@ -543,7 +562,7 @@ def cmd_test(args) -> int:
         print_action(task)
         return SKIPPED
 
-    mode, image = _sandbox(task, stack)
+    mode, image = _sandbox(task, stack, target)
     say(f"Песочница: {mode}")
     results = toolchain.run_all(commands, target, sandbox=mode, image=image)
     status = toolchain.classify(results)
@@ -960,6 +979,40 @@ def cmd_finish(args) -> int:
     return OK if ok else FAIL
 
 
+def cmd_adapter(args) -> int:
+    target = Path(args.target).expanduser().resolve() if args.target else project_root()
+    action = args.action
+    if action == "refresh":
+        data = project_adapter.refresh(target, stack=args.stack or None)
+        say(f"Адаптер проекта: {project_adapter.ADAPTER_PATH}")
+        say(f"Цель: {data.get('target')} · стек: {data.get('stack') or 'не определён'}")
+        for item in data.get("components") or []:
+            marker = "основной" if item.get("primary") else "компонент"
+            say(f"  {item.get('root')} ({item.get('stack')}) — {marker}")
+        return OK
+    info = project_adapter.inspect(target)
+    if action == "show":
+        if not info["exists"]:
+            say("Адаптер проекта не сгенерирован. Выполни: /sema init --apply")
+            return OK
+        data = info["data"] or {}
+        say(f"Файл: {project_adapter.ADAPTER_PATH}")
+        say(f"Цель: {data.get('target')} · стек: {data.get('stack') or 'не определён'}")
+        say(f"Состояние: {'актуален' if info['fresh'] else info['reason']}")
+        for item in data.get("components") or []:
+            marker = "основной" if item.get("primary") else "компонент"
+            say(f"  {item.get('root')} ({item.get('stack')}) — {marker}")
+        return OK
+    if not info["exists"]:
+        say("Адаптер проекта не сгенерирован. Выполни: /sema init --apply")
+        return FAIL
+    if not info["fresh"]:
+        say(f"Адаптер устарел: {info['reason']}. Выполни: /sema adapter refresh")
+        return FAIL
+    say("Адаптер проекта актуален.")
+    return OK
+
+
 def cmd_doctor(args) -> int:
     say(f"Корень SEMA: {SEMA_ROOT}")
     say(f"Корень проекта: {SEMA_ROOT.parent.parent}")
@@ -972,6 +1025,13 @@ def cmd_doctor(args) -> int:
     workflows = workflow_mod.load_all()
     active = workflow_mod.active()
     say(f"Воркфлоу: {len(workflows)} · активный {active.get('title')} ({active.get('id')})")
+    adapter = project_adapter.inspect(project_root())
+    if adapter["exists"]:
+        adapter_state = "актуален" if adapter["fresh"] else adapter["reason"]
+        say(f"Адаптер проекта: {adapter_state}")
+    else:
+        say("Адаптер проекта: не сгенерирован (нужен init --apply или adapter refresh)")
+    say(f"Плагины: {', '.join(plugins.names()) or 'нет'}")
     settings = project_root() / ".claude" / "settings.json"
     plugin = project_root() / ".opencode" / "plugins" / "sema-policy" / "index.ts"
     workbuddy = project_root() / ".workbuddy-ai" / "settings.json"
@@ -1178,6 +1238,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id", nargs="?")
     p.add_argument("result", choices=["ok", "fail"])
     p.set_defaults(handler=cmd_finish, cmd_hint="finish")
+
+    p = sub.add_parser("adapter", help="адаптер проекта: показать, обновить, проверить")
+    p.add_argument("action", choices=["show", "refresh", "validate"])
+    p.add_argument("--target", default=None)
+    p.add_argument("--stack", default=None)
+    p.set_defaults(handler=cmd_adapter, cmd_hint="adapter")
 
     p = sub.add_parser("doctor", help="самодиагностика")
     p.set_defaults(handler=cmd_doctor)

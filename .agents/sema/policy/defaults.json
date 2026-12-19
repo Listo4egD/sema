@@ -100,11 +100,6 @@
       "*.sqlite3",
       "*.db"
     ],
-    "godot": [
-      "export_presets.cfg",
-      "*.keystore",
-      "*.jks"
-    ],
     "other": [
       ".htpasswd",
       "*.rdp",

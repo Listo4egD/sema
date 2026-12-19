@@ -1,74 +1,30 @@
 """Анализ проекта и генерация экспертизы под конкретный проект (команда init).
 
 Анализ полностью детерминированный: без LLM, без сети, с ограничением по числу файлов.
+Технологические подробности приходят из каталога `plugins/`; ядро считает только
+общие метрики (файлы, строки, структура, инфраструктура) и компоненты проекта.
 """
 from __future__ import annotations
 
-import json
 import os
-import re
 from pathlib import Path
 
+import plugins
 import policy as policy_mod
 from paths import (
     EXPERTISE_DIR,
     INDEX_PATH,
-    load_config,
     read_text,
     slug,
     today,
     write_text,
 )
 from state import SemaError
-from toolchain import (
-    SKIP_DIRS,
-    detect_stack,
-    godot_gates_info,
-    godot_gut_dir,
-    godot_project_path,
-    shell_label,
-)
+from toolchain import SKIP_DIRS, detect_stack
 
-SOURCE_EXT = {
-    ".php": "php",
-    ".go": "go",
-    ".py": "python",
-    ".js": "js",
-    ".jsx": "js",
-    ".ts": "js",
-    ".tsx": "js",
-    ".vue": "js",
-    ".svelte": "js",
-    ".rs": "rust",
-    ".java": "java",
-    ".kt": "kotlin",
-    ".cs": "csharp",
-    ".rb": "ruby",
-    ".c": "c",
-    ".cc": "cpp",
-    ".cpp": "cpp",
-    ".h": "cpp",
-    ".hpp": "cpp",
-    ".swift": "swift",
-    ".gd": "godot",
-    ".sql": "sql",
-    ".sh": "shell",
-}
+SOURCE_EXT = plugins.extensions()
 
-ENTRYPOINTS = (
-    "artisan",
-    "manage.py",
-    "main.py",
-    "app.py",
-    "main.go",
-    "bin/console",
-    "public/index.php",
-    "index.php",
-    "src/main.ts",
-    "src/index.js",
-    "src/main.js",
-    "Program.cs",
-)
+TEST_DIRS = ("tests", "test", "spec", "__tests__", "e2e", "cypress", "features")
 
 INFRA_FILES = (
     "Dockerfile",
@@ -80,29 +36,6 @@ INFRA_FILES = (
     "justfile",
     ".gitlab-ci.yml",
 )
-
-LINTER_MARKERS = (
-    (".eslintrc", "eslint"),
-    (".eslintrc.json", "eslint"),
-    (".eslintrc.js", "eslint"),
-    (".eslintrc.cjs", "eslint"),
-    ("eslint.config.js", "eslint"),
-    ("eslint.config.mjs", "eslint"),
-    ("tsconfig.json", "tsc"),
-    ("phpstan.neon", "phpstan"),
-    ("phpstan.neon.dist", "phpstan"),
-    ("psalm.xml", "psalm"),
-    (".php-cs-fixer.php", "php-cs-fixer"),
-    (".php-cs-fixer.dist.php", "php-cs-fixer"),
-    ("ruff.toml", "ruff"),
-    (".ruff.toml", "ruff"),
-    ("mypy.ini", "mypy"),
-    (".golangci.yml", "golangci-lint"),
-    (".golangci.yaml", "golangci-lint"),
-    (".rubocop.yml", "rubocop"),
-)
-
-TEST_DIRS = ("tests", "test", "spec", "__tests__", "e2e", "cypress", "features")
 
 MAX_FILES = 4000
 MAX_LOC_FILES = 1500
@@ -122,263 +55,74 @@ def _walk(target: Path, limit: int = MAX_FILES):
                 return
 
 
-def _read_json(path: Path) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
+def _empty_description(stack: str = "") -> dict:
+    return {
+        "stack": stack,
+        "manifest": {},
+        "frameworks": [],
+        "tests": {"framework": "", "command": ""},
+        "linters": [],
+        "entrypoints": [],
+        "migrations": "",
+        "sandbox_image": "",
+        "policy_deny": [],
+    }
 
 
-MANIFEST_FILES = {
-    "php": ("composer.json",),
-    "js": ("package.json",),
-    "go": ("go.mod",),
-    "python": ("pyproject.toml", "requirements.txt"),
-    "rust": ("Cargo.toml",),
-    "godot": ("project.godot",),
-}
+def _component_roots(target: Path) -> list[tuple[str, Path]]:
+    return plugins.component_roots(target)
 
 
-def _manifest_base(target: Path, stack: str) -> Path:
-    """Каталог с манифестом стека: сам проект или один вложенный подпроект."""
-    names = MANIFEST_FILES.get(stack, ())
-    if any((target / name).is_file() for name in names):
-        return target
-    try:
-        children = sorted(
-            item
-            for item in target.iterdir()
-            if item.is_dir() and item.name not in SKIP_DIRS and not item.name.startswith(".")
+def _components(target: Path, excluded: policy_mod.Policy | None) -> list[dict]:
+    result: list[dict] = []
+    for plugin_id, root in _component_roots(target):
+        description = plugins.describe(
+            plugin_id,
+            plugins.component_target(plugin_id, target, root),
+            policy=excluded,
         )
-    except OSError:
-        return target
-    for child in children:
-        if any((child / name).is_file() for name in names):
-            return child
-    return target
-
-
-def _manifest_info(target: Path, stack: str) -> dict:
-    base = _manifest_base(target, stack)
-    info = _manifest_info_at(base, stack)
-    if info and base != target:
         try:
-            info["dir"] = base.relative_to(target).as_posix()
+            relative = "." if root == target else root.relative_to(target).as_posix()
         except ValueError:
-            info["dir"] = str(base)
-    return info
+            relative = str(root)
+        result.append(
+            {
+                "stack": plugin_id,
+                "root": relative,
+                "title": (plugins.plugin(plugin_id).title if plugins.plugin(plugin_id) else plugin_id),
+                "description": description,
+            }
+        )
+    return result
 
 
-def _manifest_info_at(target: Path, stack: str) -> dict:
-    info: dict = {}
-    if stack == "php" and (target / "composer.json").exists():
-        data = _read_json(target / "composer.json")
-        require = dict(data.get("require") or {})
-        require_dev = dict(data.get("require-dev") or {})
-        info = {
-            "file": "composer.json",
-            "manager": "composer",
-            "name": data.get("name") or "",
-            "runtime": require.get("php", ""),
-            "deps": max(len(require) - 1, 0),
-            "dev_deps": len(require_dev),
-            "packages": list(require) + list(require_dev),
-        }
-    elif stack == "js" and (target / "package.json").exists():
-        data = _read_json(target / "package.json")
-        deps = dict(data.get("dependencies") or {})
-        dev = dict(data.get("devDependencies") or {})
-        engines = data.get("engines") or {}
-        info = {
-            "file": "package.json",
-            "manager": "npm",
-            "name": data.get("name") or "",
-            "runtime": engines.get("node", ""),
-            "deps": len(deps),
-            "dev_deps": len(dev),
-            "packages": list(deps) + list(dev),
-            "scripts": data.get("scripts") or {},
-        }
-    elif stack == "go" and (target / "go.mod").exists():
-        text = read_text(target / "go.mod")
-        version = re.search(r"^go\s+([\d.]+)", text, re.MULTILINE)
-        module = re.search(r"^module\s+(\S+)", text, re.MULTILINE)
-        requires = re.findall(r"^\s+([\w./-]+)\s+v", text, re.MULTILINE)
-        info = {
-            "file": "go.mod",
-            "manager": "go modules",
-            "name": module.group(1) if module else "",
-            "runtime": version.group(1) if version else "",
-            "deps": len(requires),
-            "dev_deps": 0,
-            "packages": requires,
-        }
-    elif stack == "python":
-        pyproject = target / "pyproject.toml"
-        requirements = target / "requirements.txt"
-        info = {"manager": "pip"}
-        if pyproject.exists():
-            text = read_text(pyproject)
-            requires_python = re.search(r'requires-python\s*=\s*"([^"]+)"', text)
-            deps = re.findall(r'^\s*"([\w.\-]+)', text, re.MULTILINE)
-            info.update(
-                file="pyproject.toml",
-                runtime=requires_python.group(1) if requires_python else "",
-                deps=len(deps),
-                packages=deps,
-            )
-            if "[tool.poetry]" in text:
-                info["manager"] = "poetry"
-            elif "[tool.pdm]" in text:
-                info["manager"] = "pdm"
-        elif requirements.exists():
-            lines = [line.strip() for line in read_text(requirements).splitlines() if line.strip() and not line.startswith("#")]
-            info.update(file="requirements.txt", deps=len(lines), packages=lines)
-    elif stack == "rust" and (target / "Cargo.toml").exists():
-        text = read_text(target / "Cargo.toml")
-        info = {
-            "file": "Cargo.toml",
-            "manager": "cargo",
-            "name": re.search(r'^name\s*=\s*"([^"]+)"', text, re.MULTILINE).group(1)
-            if re.search(r'^name\s*=\s*"([^"]+)"', text, re.MULTILINE)
-            else "",
-            "deps": len(re.findall(r"^[\w-]+\s*=", text, re.MULTILINE)),
-            "packages": re.findall(r"^([\w-]+)\s*=", text, re.MULTILINE),
-        }
-    elif stack == "godot" and (target / "project.godot").exists():
-        text = read_text(target / "project.godot")
-        name = re.search(r'config/name="([^"]+)"', text)
-        features = re.search(r'features=PackedStringArray\(([^)]*)\)', text)
-        version = ""
-        if features:
-            numbers = re.findall(r'"(\d+\.\d+)"', features.group(1))
-            version = numbers[0] if numbers else ""
-        main_scene = re.search(r'run/main_scene="([^"]+)"', text)
-        renderer = re.search(r'renderer/rendering_method="([^"]+)"', text)
-        info = {
-            "file": "project.godot",
-            "manager": "",
-            "name": name.group(1) if name else "",
-            "runtime": version,
-            "deps": 0,
-            "dev_deps": 0,
-            "packages": [],
-            "main_scene": main_scene.group(1) if main_scene else "",
-            "renderer": renderer.group(1) if renderer else "",
-        }
-    return info
+def _primary_component(components: list[dict], stack: str) -> dict | None:
+    for item in components:
+        if item.get("stack") == stack:
+            return item
+    return components[0] if components else None
 
 
-def _frameworks(target: Path, stack: str, packages: list[str]) -> list[str]:
-    found: list[str] = []
-    lower = {item.lower() for item in packages}
-    if stack == "php":
-        if (target / "artisan").exists() or "laravel/framework" in lower:
-            found.append("laravel")
-        if (target / "bin" / "console").exists() or "symfony/framework-bundle" in lower:
-            found.append("symfony")
-        if (target / "wp-config.php").exists():
-            found.append("wordpress")
-    elif stack == "js":
-        for name, marker in (
-            ("next", "next"),
-            ("react", "react"),
-            ("vue", "vue"),
-            ("svelte", "svelte"),
-            ("nuxt", "nuxt"),
-            ("express", "express"),
-            ("nestjs", "@nestjs/core"),
-            ("vite", "vite"),
-        ):
-            if marker in lower:
-                found.append(name)
-    elif stack == "python":
-        for name, marker in (
-            ("django", "django"),
-            ("fastapi", "fastapi"),
-            ("flask", "flask"),
-        ):
-            if marker in lower or (target / "manage.py").exists() and name == "django":
-                found.append(name)
-    elif stack == "go":
-        for name, marker in (("gin", "gin-gonic/gin"), ("echo", "labstack/echo"), ("fiber", "gofiber/fiber")):
-            if any(marker in item for item in lower):
-                found.append(name)
-    elif stack == "rust":
-        if any("actix" in item or "axum" in item for item in lower):
-            found.append("web")
-    return found
+def _source_language(path: Path) -> str:
+    return SOURCE_EXT.get(path.suffix.lower(), "")
 
 
-def _tests(target: Path, stack: str, manifest: dict, files: list[Path]) -> dict:
+def _tests(target: Path, files: list[Path], description: dict) -> dict:
     dirs = [name for name in TEST_DIRS if (target / name).is_dir()]
     count = 0
     for path in files:
         name = path.name.lower()
-        if path.suffix.lower() not in SOURCE_EXT:
+        if not _source_language(path):
             continue
         if "test" in name or "spec" in name:
             count += 1
-
-    framework = ""
-    command = ""
-    if stack == "php":
-        if (target / "phpunit.xml").exists() or (target / "phpunit.xml.dist").exists() or (target / "vendor" / "bin" / "phpunit").exists():
-            framework = "phpunit"
-        if (target / "artisan").exists():
-            framework = framework or "phpunit"
-            command = "php artisan test"
-        if framework == "phpunit" and not command:
-            command = "vendor/bin/phpunit"
-    elif stack == "js":
-        packages = {item.lower() for item in manifest.get("packages", [])}
-        if "vitest" in packages:
-            framework = "vitest"
-        elif "jest" in packages:
-            framework = "jest"
-        command = "npm test" if (manifest.get("scripts") or {}).get("test") else ""
-    elif stack == "python":
-        if (target / "pytest.ini").exists() or "[tool.pytest" in read_text(target / "pyproject.toml"):
-            framework = "pytest"
-        command = "python -m pytest -q" if framework == "pytest" else "python -m unittest discover -q"
-    elif stack == "go":
-        framework = "go test"
-        command = "go test ./..."
-    elif stack == "rust":
-        framework = "cargo test"
-        command = "cargo test"
-    elif stack == "godot":
-        if godot_gut_dir(target) is not None:
-            framework = "gut"
-            command = (
-                f"godot --headless --path {godot_project_path(target)} "
-                "-s addons/gut/gut_cmdln.gd"
-            )
-        gates = godot_gates_info(target)
-        if gates:
-            framework = "гейты godot"
-            command = (
-                f"{shell_label(gates['shell'])} -NoProfile -NonInteractive "
-                f"-ExecutionPolicy Bypass -File {gates['relative']}"
-            )
-
-    return {"dirs": dirs, "count": count, "framework": framework, "command": command}
-
-
-def _linters(target: Path) -> list[str]:
-    found: list[str] = []
-    for name, tool in LINTER_MARKERS:
-        if (target / name).exists() and tool not in found:
-            found.append(tool)
-    return found
-
-
-def _entrypoints(target: Path) -> list[str]:
-    found = [name for name in ENTRYPOINTS if (target / name).exists()]
-    if (target / "cmd").is_dir() and any((target / "cmd").rglob("main.go")):
-        found.append("cmd/*/main.go")
-    return found
+    described = description.get("tests") or {}
+    return {
+        "dirs": dirs,
+        "count": count,
+        "framework": str(described.get("framework") or ""),
+        "command": str(described.get("command") or ""),
+    }
 
 
 def _top_dirs(target: Path, limit: int = 10) -> list[str]:
@@ -392,24 +136,10 @@ def _top_dirs(target: Path, limit: int = 10) -> list[str]:
     return result[:limit]
 
 
-def _migrations(target: Path) -> str:
-    candidates = (
-        "database/migrations",
-        "migrations",
-        "db/migrate",
-        "alembic",
-        "prisma/migrations",
-    )
-    for name in candidates:
-        if (target / name).is_dir():
-            return name
-    return ""
-
-
 def _loc(target: Path, files) -> int:
     total = 0
     for index, path in enumerate(files):
-        if index >= MAX_LOC_FILES or path.suffix not in SOURCE_EXT:
+        if index >= MAX_LOC_FILES or not _source_language(path):
             continue
         try:
             if path.stat().st_size > MAX_LOC_BYTES:
@@ -434,7 +164,7 @@ def analyze(target: Path, *, excluded: policy_mod.Policy | None = None) -> dict:
     for path in all_files:
         suffix = path.suffix.lower() or "(без расширения)"
         ext_counts[suffix] = ext_counts.get(suffix, 0) + 1
-        language = SOURCE_EXT.get(path.suffix.lower())
+        language = _source_language(path)
         if language:
             languages[language] = languages.get(language, 0) + 1
     languages = dict(sorted(languages.items(), key=lambda item: -item[1]))
@@ -444,21 +174,46 @@ def analyze(target: Path, *, excluded: policy_mod.Policy | None = None) -> dict:
     if not stack and languages:
         stack = next(iter(languages))
 
+    components = _components(target, excluded)
+    primary = _primary_component(components, stack)
+    description = (primary or {}).get("description") or _empty_description(stack)
+    manifest = dict(description.get("manifest") or {})
+    tests = _tests(target, all_files, description)
+    frameworks = [str(item) for item in (description.get("frameworks") or []) if item]
+    linters = [str(item) for item in (description.get("linters") or []) if item]
+    entrypoints = [str(item) for item in (description.get("entrypoints") or []) if item]
+    migrations = str(description.get("migrations") or "")
+
     code_dirs: dict[str, int] = {}
     for path in all_files:
-        if SOURCE_EXT.get(path.suffix.lower()) != stack:
+        if _source_language(path) != stack:
             continue
         rel = path.relative_to(target)
         if len(rel.parts) > 1:
             code_dirs[rel.parts[0]] = code_dirs.get(rel.parts[0], 0) + 1
     code_dirs = dict(sorted(code_dirs.items(), key=lambda item: -item[1])[:5])
 
-    manifest = _manifest_info(target, stack)
-    frameworks = _frameworks(target, stack, manifest.get("packages", []))
-    tests = _tests(target, stack, manifest, all_files)
     infra = [name for name in INFRA_FILES if (target / name).exists()]
     if (target / ".github" / "workflows").is_dir():
         infra.append("github actions")
+
+    shown_components: list[dict] = []
+    for item in components:
+        descriptor = item.get("description") or {}
+        shown_components.append(
+            {
+                "stack": item["stack"],
+                "root": item["root"],
+                "title": item["title"],
+                "primary": item is primary,
+                "manifest": descriptor.get("manifest") or {},
+                "frameworks": list(descriptor.get("frameworks") or []),
+                "tests": descriptor.get("tests") or {},
+                "linters": list(descriptor.get("linters") or []),
+                "entrypoints": list(descriptor.get("entrypoints") or []),
+                "migrations": descriptor.get("migrations") or "",
+            }
+        )
 
     return {
         "target": str(target),
@@ -472,14 +227,15 @@ def analyze(target: Path, *, excluded: policy_mod.Policy | None = None) -> dict:
         "manifest": manifest,
         "frameworks": frameworks,
         "tests": tests,
-        "linters": _linters(target),
+        "linters": linters,
         "dirs": _top_dirs(target),
         "code_dirs": code_dirs,
-        "entrypoints": _entrypoints(target),
+        "entrypoints": entrypoints,
         "infra": infra,
-        "migrations": _migrations(target),
+        "migrations": migrations,
         "docs": [name for name in ("README.md", "README.rst", "docs") if (target / name).exists()],
         "ci": "github actions" if "github actions" in infra else "",
+        "components": shown_components,
     }
 
 
@@ -512,6 +268,10 @@ def render_analysis(a: dict) -> str:
         f"Анализ: {a['target']}",
         stack_line,
     ]
+    components = a.get("components") or []
+    if len(components) > 1:
+        preview = ", ".join(f"{item['root']} ({item['stack']})" for item in components)
+        lines.append(f"Компоненты: {preview}")
     if not a["stack"] and a.get("ext_counts"):
         preview = ", ".join(f"{ext} {count}" for ext, count in a["ext_counts"].items())
         lines.append(f"Файлы: {preview}")

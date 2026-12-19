@@ -105,7 +105,6 @@ def _category_summary() -> str:
         "cloud": "облака/инфраструктура",
         "packages": "пакетные менеджеры",
         "apps": "приложения/БД",
-        "godot": "Godot",
         "other": "прочее",
     }
     parts = []
@@ -113,6 +112,24 @@ def _category_summary() -> str:
         if items:
             parts.append(f"{labels.get(name, name)} {len(items)}")
     return ", ".join(parts)
+
+
+def _adapter_patterns(base: Path) -> list[str]:
+    """Дополнительные исключения из адаптера проекта или каталога плагинов."""
+    try:
+        import project_adapter
+
+        data = project_adapter.fresh_for(base)
+        if data is not None:
+            return project_adapter.policy_patterns(data)
+    except Exception:
+        pass
+    try:
+        import plugins
+
+        return plugins.policy_deny_for_target(base)
+    except Exception:
+        return []
 
 
 # ------------------------------------------------------------------ matching
@@ -210,6 +227,10 @@ class Policy:
         allow = default_allow()
         custom: list[str] = []
         sources: dict = {"root": str(base)}
+        adapter = _adapter_patterns(base)
+        if adapter:
+            deny = deny + adapter
+            sources["adapter"] = str(base)
         project_policy = base / ".agents" / "sema" / "policy" / "project.json"
         if include_project:
             data = read_json(project_policy, {}) or {}
