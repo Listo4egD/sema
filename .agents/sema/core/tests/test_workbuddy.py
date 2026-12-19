@@ -65,6 +65,10 @@ class WorkBuddyHostTest(SemaCLITestCase):
             self.assertIn("registry match", text)
             self.assertIn("--task <ид>", text)
             self.assertIn("При `fail`", text)
+            self.assertIn("`adapter ...`", text)
+            self.assertIn("adapter command add|replace", text)
+            self.assertIn("adapter deny add", text)
+            self.assertIn("adapter image set", text)
 
     def test_install_syncs_workbuddy_policy_and_hook(self) -> None:
         app = self.app()

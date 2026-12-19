@@ -323,6 +323,11 @@ policy rules (`{{SEMA_POLICY_RULES}}`), and the command and skills receive stati
 (`{{SEMA_HELP}}`) and a Python boundary reminder (`{{SEMA_OFFLINE}}`). Therefore the host
 prints help and the system description itself, without starting the CLI.
 
+Mentor protocols route `adapter ...` to the corresponding core subcommand and instruct
+the mentor to persist project check commands, exclusions and sandbox images discovered
+outside plugins with `adapter command|deny|image` (`--file -`) instead of running checks
+by hand.
+
 The user works only through `/sema` or plain text. CLI and Python are
 an internal layer: they are called by the mentor and subagents, not by the user.
 

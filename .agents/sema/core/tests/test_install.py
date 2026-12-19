@@ -114,6 +114,7 @@ class InstallTest(SemaCLITestCase):
             self.assertNotIn("{{SEMA_OFFLINE}}", text)
             self.assertIn("SEMA — самообучающаяся мультиагентная система", text)
             self.assertIn("policy sync", text)
+            self.assertIn("adapter ...", text)
 
         for relative in (
             ".opencode/agents/sema-mentor.md",
@@ -124,6 +125,8 @@ class InstallTest(SemaCLITestCase):
             self.assertNotIn("{{SEMA_OFFLINE}}", text)
             self.assertIn("Справка по командам", text)
             self.assertIn("SEMA — самообучающаяся мультиагентная система", text)
+            self.assertIn("`adapter ...`", text)
+            self.assertIn("adapter command add|replace", text)
 
         short = (app / ".opencode" / "commands" / "sema.md").read_text(encoding="utf-8")
         self.assertNotIn("{{SEMA_HELP}}", short)
