@@ -291,6 +291,10 @@ Project sources, the project `.git` and `.gitignore` are not modified.
 - Before dismantling the old directory, the installer verifies that all preserved files are readable.
   If not (for example, files were created by another user), installation is cancelled
   and the project is unchanged — with a list of inaccessible paths.
+- Before updating an existing installation, the installer creates a local full backup
+  archive in `backups/updates/update-<time>.zip` (working tree and `.git`, excluding
+  previous `backups/` and caches). If the backup cannot be created, the update is
+  cancelled and the project is unchanged.
 - Rollback returns preserved paths by renaming, so it also works for
   read-only files and `.git` objects.
 - `--force` preserves `runs/`, `workflows/`, `policy/project.json`, `expertise/`,

@@ -154,6 +154,8 @@ def cmd_install(args) -> int:
     say("Исходные файлы проекта, git проекта и .gitignore не изменяются.")
     if info.get("preserved"):
         say("Сохранено при переустановке: " + ", ".join(info["preserved"]))
+    if info.get("backup"):
+        say(f"Резервная копия перед обновлением: {info['backup']}")
     say("")
     say("Адаптеры:")
     for item in info["adapters"]:

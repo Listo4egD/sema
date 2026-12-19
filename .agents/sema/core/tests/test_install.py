@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -233,6 +234,77 @@ class InstallTest(SemaCLITestCase):
         self.assertEqual(result.returncode, 5)
         self.assertIn("пересекаются", result.stderr)
         self.assertTrue((self.root / "core" / "cli.py").exists())
+
+    def test_force_creates_backup_before_update(self) -> None:
+        app = self.app()
+        self.cli("install", app, expect=0)
+        installed = app / ".agents" / "sema"
+        config_path = installed / "config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["max_attempts"] = 7
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        sentinel = installed / "runs" / "pre-update" / "state.json"
+        sentinel.parent.mkdir(parents=True)
+        sentinel.write_text('{"stage": "done"}', encoding="utf-8")
+        old_backup = installed / "backups" / "old-marker.txt"
+        old_backup.parent.mkdir(parents=True, exist_ok=True)
+        old_backup.write_text("keep old archive\n", encoding="utf-8")
+
+        out = self.cli("install", app, "--force", expect=0)
+        self.assertIn("Резервная копия перед обновлением:", out.stdout)
+
+        archives = sorted((installed / "backups" / "updates").glob("update-*.zip"))
+        self.assertEqual(len(archives), 1)
+        self.assertTrue(old_backup.exists())
+        self.assertEqual(old_backup.read_text(encoding="utf-8"), "keep old archive\n")
+
+        with zipfile.ZipFile(archives[0]) as zf:
+            self.assertIsNone(zf.testzip())
+            names = set(zf.namelist())
+            self.assertIn("config.json", names)
+            self.assertIn("runs/pre-update/state.json", names)
+            self.assertIn("project/adapter.json", names)
+            self.assertIn("expertise/index.md", names)
+            self.assertIn("core/cli.py", names)
+            if (installed / ".git").exists():
+                self.assertTrue(any(name.startswith(".git/") for name in names))
+            self.assertFalse(any(name.startswith("backups/") for name in names))
+            saved_config = json.loads(zf.read("config.json").decode("utf-8"))
+            self.assertEqual(saved_config["max_attempts"], 7)
+            self.assertEqual(
+                zf.read("runs/pre-update/state.json").decode("utf-8"),
+                '{"stage": "done"}',
+            )
+
+        # Архив — снимок старой установки, а новая копия остаётся рабочей.
+        self.assertEqual(
+            json.loads(config_path.read_text(encoding="utf-8"))["max_attempts"], 7
+        )
+        self.assertTrue((installed / "project" / "adapter.json").exists())
+
+    def test_backup_failure_aborts_update_without_changes(self) -> None:
+        app = self.app()
+        self.cli("install", app, expect=0)
+        installed = app / ".agents" / "sema"
+        config_path = installed / "config.json"
+        original = config_path.read_text(encoding="utf-8")
+        sentinel = installed / "runs" / "keep" / "state.json"
+        sentinel.parent.mkdir(parents=True)
+        sentinel.write_text('{"stage": "done"}', encoding="utf-8")
+
+        with mock.patch.object(
+            install_mod, "_backup_installation", side_effect=install_mod.SemaError("нет места")
+        ):
+            with self.assertRaises(install_mod.SemaError) as ctx:
+                install_mod.install(str(app), source=str(self.root), force=True)
+
+        self.assertIn("нет места", str(ctx.exception))
+        self.assertEqual(config_path.read_text(encoding="utf-8"), original)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), '{"stage": "done"}')
+        self.assertEqual(
+            list(p.name for p in (app / ".agents").iterdir()),
+            ["sema"],
+        )
 
     def test_force_preserves_user_files_inside_system(self) -> None:
         app = self.app()

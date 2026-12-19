@@ -3,8 +3,8 @@
 Безопасность:
 - пишем только в `<проект>/.agents/sema` и известные файлы адаптеров хостов;
 - исходные файлы проекта не читаем и не изменяем;
-- при переустановке сохраняем данные системы и делаем резервные копии
-  перезаписываемых файлов хостов;
+- при переустановке сохраняем данные системы, делаем резервные копии
+  перезаписываемых файлов хостов и полный локальный бэкап старой установки;
 - сборка идёт во временном каталоге, подмена — только после успешной сборки.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 import policy as policy_mod
@@ -95,11 +96,13 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
 
     preserved: list[str] = []
     stash: Path | None = None
+    backup: Path | None = None
     if dst.exists():
         if dst.is_symlink() or not dst.is_dir():
             raise SemaError(f"Каталог системы должен быть обычным каталогом: {dst}")
         _assert_readable(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
+        backup = _backup_installation(dst)
         stash = Path(tempfile.mkdtemp(prefix=".sema-upgrade-", dir=str(dst.parent)))
         try:
             preserved = _stash(dst, stash)
@@ -163,12 +166,71 @@ def install(project_dir: str, *, source: str | None = None, force: bool = False)
         "root": str(dst),
         "git": git_ok,
         "preserved": preserved,
+        "backup": str(backup) if backup is not None else "",
         "adapters": hosts.get("adapters") or [],
         "adapter": adapter,
         "ignored": is_ignored(project),
         "gitignore_lines": GITIGNORE_LINES,
         "policy_sync": hosts,
     }
+
+
+def _backup_installation(dst: Path) -> Path:
+    """Полный локальный архив текущей установки перед обновлением.
+
+    Включает рабочую копию и `.git` (историю, экспертизу, задачи, адаптер).
+    Прежние архивы в `backups/` и кэши не дублируются; при сбое обновление
+    отменяется до перемещения данных.
+    """
+    backups = dst / "backups" / "updates"
+    existed = backups.exists()
+    backups.mkdir(parents=True, exist_ok=True)
+    base = f"update-{_stamp()}"
+    archive = backups / f"{base}.zip"
+    counter = 2
+    while archive.exists():
+        archive = backups / f"{base}-{counter}.zip"
+        counter += 1
+    temp = backups / f".{archive.name}.tmp"
+    try:
+        with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for root, dirs, files in os.walk(dst, topdown=True, followlinks=False):
+                root_path = Path(root)
+                dirs[:] = sorted(
+                    name
+                    for name in dirs
+                    if not (root_path / name).is_symlink()
+                    and name not in ("__pycache__",)
+                    and not (root_path == dst and name == "backups")
+                )
+                for name in sorted(files):
+                    path = root_path / name
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    if path.suffix in (".pyc", ".pyo"):
+                        continue
+                    try:
+                        zf.write(path, path.relative_to(dst).as_posix())
+                    except OSError as exc:
+                        raise SemaError(
+                            f"Не удалось прочитать {path.relative_to(dst).as_posix()}: {exc}"
+                        ) from exc
+        os.replace(temp, archive)
+    except Exception as exc:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if not existed:
+            try:
+                backups.rmdir()
+            except OSError:
+                pass
+        raise SemaError(
+            f"Не удалось создать резервную копию перед обновлением — "
+            f"переустановка отменена, проект не изменён: {exc}"
+        ) from exc
+    return archive
 
 
 def _refresh_adapter(dst: Path, project: Path) -> dict:

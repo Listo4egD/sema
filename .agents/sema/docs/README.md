@@ -103,7 +103,10 @@ Reinstallation is a maintenance operation, also performed from a terminal:
 `sema.cmd install D:\Projects\myapp --force`. It does not lose data:
 `runs/`, `workflows/`, `policy/project.json`, `expertise/`, agent profiles and registry,
 `config.json` and `backups/` are preserved and put back in place; the project adapter
-is regenerated from the fresh plugin catalog. System profiles are
+is regenerated from the fresh plugin catalog. Before an existing installation is
+updated, a local backup archive of it (working tree plus `.git`, excluding previous
+`backups/` and caches) is created in `backups/updates/update-<time>.zip`; if the
+backup fails, the update is cancelled and the project is unchanged. System profiles are
 updated together with the system, their previous version stays in `backups/`; profiles
 you created are not touched. Run reinstallation from the original SEMA distribution,
 not from an already installed project copy.
