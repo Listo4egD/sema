@@ -97,6 +97,7 @@ Existing files are not overwritten (`--force` overwrites them).
 
 `init --apply` also generates the deterministic project check adapter
 (`project/adapter.json`) and synchronizes OpenCode/Claude Code rules and hooks with the policy.
+Refresh preserves agent discoveries (`adapter command|deny|image`).
 
 Reinstallation is a maintenance operation, also performed from a terminal:
 `sema.cmd install D:\Projects\myapp --force`. It does not lose data:
@@ -282,6 +283,10 @@ an internal layer: the user does not call them.
 | `/sema policy sync` | rewrite host rules and hooks |
 | `/sema init` | project analysis, expertise, policy |
 | `/sema adapter show\|refresh\|validate` | generated project check adapter |
+| `/sema adapter command add\|replace\|clear` | persist project lint/test commands (JSON via `--file -`) |
+| `/sema adapter deny add\|clear` | extra adapter policy exclusions (then `policy sync`) |
+| `/sema adapter image set\|clear` | sandbox image override for a stack |
+| `/sema adapter clear` | drop all agent findings from the adapter |
 | `/sema snapshot` | snapshot project files |
 | `/sema rollback --to N` | roll files back to an attempt snapshot |
 | `/sema fork --at N` | branch work from an attempt |

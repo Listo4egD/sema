@@ -230,10 +230,42 @@ catalog: PHP, Go, JS/TS, Python, Rust, Java/Kotlin and Godot. A plugin without a
 matching tool reports no command instead of inventing a check.
 
 The adapter is refreshed by `init --apply`, by reinstall (`install --force`) and by
-`adapter refresh`. `adapter show` prints components and state, `adapter validate`
-fails when the adapter is missing or stale. The runtime treats a stale adapter as
-absent and falls back to the catalog, so checks keep working after an update until
-the adapter is regenerated.
+`adapter refresh`. `adapter show` prints components, effective check counts and
+state; `adapter validate` fails when the adapter is missing, stale, or findings
+cannot be applied. The runtime treats a stale adapter as absent and falls back
+to the catalog, so checks keep working after an update until the adapter is
+regenerated.
+
+### Agent findings
+
+The generated part of the adapter is rebuilt from plugins. Project specifics
+that an agent (or user) discovers during `init`/analysis and plugins cannot infer
+are stored in the adapter's `findings` block. Refresh (`init --apply`,
+`install --force`, `adapter refresh`) regenerates plugin-derived data but keeps
+`findings`. The core applies findings deterministically at build time, so runtime
+checks execute only recorded commands and never call an LLM.
+
+- `adapter command add|replace|clear --kind lint|test [--stack <stack>]
+  [--component <root>] --file -` records commands from JSON (an array, a single
+  object, or `{"commands": [...]}`). `add` appends to the plugin commands,
+  `replace` replaces them for that component/kind, `clear` removes the override.
+  A command requires a non-empty `argv` list (no shell); optional fields are
+  `name`, `cwd` (relative to the project root, default component root),
+  `timeout`, `raw_log`, `fail_if_output`, `infra_markers`, `fail_markers` and
+  `env`. Unknown fields, paths outside the project, and commands touching
+  policy-excluded paths are rejected. SEMA core self-tests are still appended to
+  the test step after findings.
+- `adapter deny add|clear [--file - | --text <paths>]` adds or clears extra
+  adapter policy exclusions; they are additive to defaults and plugin denies.
+  Run `policy sync` to update host hooks.
+- `adapter image set --stack <stack> --value <image>` / `adapter image clear
+  [--stack <stack>]` stores sandbox image overrides for detected stacks.
+- `adapter clear` drops all findings while keeping the generated adapter.
+
+Commands are normalized once (absolute `cwd`, typed fields) and then executed by
+the universal runner; command `env` is passed both to subprocesses and to Docker
+containers via `-e`. Findings do not affect provenance: a stale catalog or schema
+still invalidates the adapter until refreshed.
 
 Mode `auto`: docker if the daemon is running and the adapter/plugin provides an image
 for the stack; otherwise `subprocess` with a timeout. An image configured in

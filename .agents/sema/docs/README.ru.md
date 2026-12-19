@@ -95,6 +95,7 @@ sh sema install ~/projects/myapp
 
 Заодно `init --apply` генерирует детерминированный адаптер проверок проекта
 (`project/adapter.json`) и синхронизирует правила и хуки OpenCode/Claude Code с политикой.
+Перегенерация сохраняет находки агента (`adapter command|deny|image`).
 
 Переустановка — служебная операция, тоже из терминала:
 `sema.cmd install D:\Projects\myapp --force`. Она не теряет данные:
@@ -281,6 +282,10 @@ godot (GDScript). Если манифест лежит в подкаталоге
 | `/sema policy sync` | переписать правила и хуки хостов |
 | `/sema init` | анализ проекта, экспертиза, политика |
 | `/sema adapter show\|refresh\|validate` | сгенерированный адаптер проверок проекта |
+| `/sema adapter command add\|replace\|clear` | сохранить проектные команды lint/test (JSON через `--file -`) |
+| `/sema adapter deny add\|clear` | доп. исключения адаптера (затем `policy sync`) |
+| `/sema adapter image set\|clear` | переопределить образ песочницы для стека |
+| `/sema adapter clear` | удалить все находки агента из адаптера |
 | `/sema snapshot` | снапшот файлов проекта |
 | `/sema rollback --to N` | откатить файлы к снапшоту попытки |
 | `/sema fork --at N` | ответвить работу от попытки |

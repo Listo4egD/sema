@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -979,6 +980,65 @@ def cmd_finish(args) -> int:
     return OK if ok else FAIL
 
 
+def _parse_json_value(text: str, label: str):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SemaError(f"{label}: ожидался JSON ({exc.msg})") from exc
+
+
+def _command_payload(text: str) -> list[dict]:
+    raw = _parse_json_value(text, "Команды")
+    if isinstance(raw, dict) and "argv" not in raw and isinstance(raw.get("commands"), list):
+        raw = raw["commands"]
+    if isinstance(raw, dict) and "argv" in raw:
+        raw = [raw]
+    if not isinstance(raw, list) or not raw:
+        raise SemaError("Ожидался JSON-массив команд (или один объект с argv)")
+    if not all(isinstance(item, dict) for item in raw):
+        raise SemaError("Каждая команда должна быть JSON-объектом с argv")
+    return raw
+
+
+def _deny_payload(text: str) -> list[str]:
+    text = (text or "").strip()
+    if not text:
+        raise SemaError("Нужно хотя бы одно исключение")
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError:
+        raw = [
+            item.strip()
+            for line in text.splitlines()
+            for item in line.split(",")
+            if item.strip()
+        ]
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list) or not raw:
+        raise SemaError("Ожидались пути исключений (JSON-массив, строка или через запятую)")
+    patterns: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise SemaError("Каждое исключение должно быть непустой строкой")
+        patterns.append(item.strip())
+    return patterns
+
+
+def _findings_brief(stats: dict) -> str:
+    parts: list[str] = []
+    if stats.get("command_overrides"):
+        parts.append(
+            f"команд {stats.get('commands', 0)} "
+            f"(переопределений {stats.get('command_overrides', 0)})"
+        )
+    if stats.get("deny"):
+        parts.append(f"исключений {stats.get('deny', 0)}")
+    if stats.get("images"):
+        parts.append(f"образов {stats.get('images', 0)}")
+    return " · ".join(parts)
+
+
 def cmd_adapter(args) -> int:
     target = Path(args.target).expanduser().resolve() if args.target else project_root()
     action = args.action
@@ -989,7 +1049,114 @@ def cmd_adapter(args) -> int:
         for item in data.get("components") or []:
             marker = "основной" if item.get("primary") else "компонент"
             say(f"  {item.get('root')} ({item.get('stack')}) — {marker}")
+        stats = project_adapter.findings_stats(data)
+        say(f"Находки: {_findings_brief(stats) if any(stats.values()) else 'нет'}")
         return OK
+
+    if action in ("command", "deny", "image", "clear"):
+        verb = str(getattr(args, "verb", None) or "").strip().lower()
+        if action == "clear":
+            if verb:
+                raise SemaError("adapter clear не принимает подкоманду")
+            data, stats = project_adapter.clear_all_findings(target)
+            if any(stats.values()):
+                say(f"Находки адаптера очищены: {_findings_brief(stats)}")
+            else:
+                say("Находок адаптера нет.")
+            say(f"Адаптер проекта: {project_adapter.ADAPTER_PATH}")
+            return OK
+
+        if action == "command":
+            if verb not in ("add", "replace", "clear"):
+                raise SemaError(
+                    "Использование: adapter command add|replace|clear --kind lint|test "
+                    "[--stack <стек>] [--component <корень>] [--file -]"
+                )
+            if not args.kind:
+                raise SemaError("Укажи вид проверки: --kind lint|test")
+            if verb == "clear":
+                data, comp, removed = project_adapter.clear_command_finding(
+                    target,
+                    kind=args.kind,
+                    stack=args.stack or "",
+                    component=args.component or "",
+                )
+                label = f"{comp.get('root')} ({comp.get('stack')}) · {args.kind}"
+                prefix = "Переопределение снято" if removed else "Переопределения не было"
+                say(f"{prefix}: {label}")
+                return OK
+            commands = _command_payload(read_input(args))
+            mode = "replace" if verb == "replace" else "append"
+            data, comp, records = project_adapter.set_command_finding(
+                target,
+                kind=args.kind,
+                mode=mode,
+                commands=commands,
+                stack=args.stack or "",
+                component=args.component or "",
+            )
+            state = "заменены" if mode == "replace" else "добавлены"
+            say(
+                f"Находка сохранена: команды {args.kind} {state} для "
+                f"{comp.get('root')} ({comp.get('stack')}) · {comp.get('id')} · "
+                f"{len(records)}"
+            )
+            say(f"Адаптер проекта: {project_adapter.ADAPTER_PATH}")
+            return OK
+
+        if action == "deny":
+            if verb == "add":
+                patterns = _deny_payload(read_input(args))
+                data, added = project_adapter.add_policy_findings(target, patterns)
+                if added:
+                    say("Находка сохранена: исключения адаптера + " + ", ".join(added))
+                    say("Хосты: обнови правила и хуки командой /sema policy sync")
+                else:
+                    say("Такие исключения в адаптере уже записаны.")
+                return OK
+            if verb == "clear":
+                data, count = project_adapter.clear_policy_findings(target)
+                say(
+                    f"Исключения адаптера очищены: {count}"
+                    if count
+                    else "Исключений адаптера не было."
+                )
+                if count:
+                    say("Хосты: обнови правила и хуки командой /sema policy sync")
+                return OK
+            raise SemaError(
+                "Использование: adapter deny add|clear [--file - | --text <пути>]"
+            )
+
+        if action == "image":
+            if verb == "set":
+                stack = (args.stack or "").strip()
+                if not stack:
+                    raise SemaError("Укажи стек: adapter image set --stack <стек> --value <образ>")
+                value = args.value if args.value is not None else args.text
+                if not value:
+                    raise SemaError("Укажи образ: --value <образ>")
+                data, stack_name, image = project_adapter.set_image_finding(
+                    target, stack, value
+                )
+                say(f"Находка сохранена: образ {stack_name} → {image}")
+                return OK
+            if verb == "clear":
+                data, removed = project_adapter.clear_image_findings(
+                    target, args.stack or ""
+                )
+                if removed:
+                    say("Образы адаптера очищены: " + ", ".join(removed))
+                else:
+                    say("Образов адаптера не было.")
+                return OK
+            raise SemaError(
+                "Использование: adapter image set --stack <стек> --value <образ> | "
+                "adapter image clear [--stack <стек>]"
+            )
+
+    if getattr(args, "verb", None):
+        raise SemaError(f"Лишний аргумент для adapter {action}: {args.verb}")
     info = project_adapter.inspect(target)
     if action == "show":
         if not info["exists"]:
@@ -1002,12 +1169,34 @@ def cmd_adapter(args) -> int:
         for item in data.get("components") or []:
             marker = "основной" if item.get("primary") else "компонент"
             say(f"  {item.get('root')} ({item.get('stack')}) — {marker}")
+            capabilities = item.get("capabilities") or {}
+            if isinstance(capabilities, dict) and capabilities:
+                summary = ", ".join(
+                    f"{kind} {len(value) if isinstance(value, list) else 0}"
+                    for kind, value in capabilities.items()
+                )
+                say(f"    команды: {summary}")
+        try:
+            stats = project_adapter.findings_stats(data)
+            say(f"Находки: {_findings_brief(stats) if any(stats.values()) else 'нет'}")
+            warnings = project_adapter.findings_warnings(data)
+            for warning in warnings:
+                say(f"  Внимание: {warning}")
+        except SemaError as exc:
+            say(f"Находки: повреждены ({exc})")
         return OK
+
     if not info["exists"]:
         say("Адаптер проекта не сгенерирован. Выполни: /sema init --apply")
         return FAIL
     if not info["fresh"]:
         say(f"Адаптер устарел: {info['reason']}. Выполни: /sema adapter refresh")
+        return FAIL
+    warnings = project_adapter.findings_warnings(info["data"] or {})
+    if warnings:
+        say("Адаптер проекта актуален, но находки применены не полностью:")
+        for warning in warnings:
+            say(f"  {warning}")
         return FAIL
     say("Адаптер проекта актуален.")
     return OK
@@ -1239,10 +1428,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("result", choices=["ok", "fail"])
     p.set_defaults(handler=cmd_finish, cmd_hint="finish")
 
-    p = sub.add_parser("adapter", help="адаптер проекта: показать, обновить, проверить")
-    p.add_argument("action", choices=["show", "refresh", "validate"])
+    p = sub.add_parser("adapter", help="адаптер проекта: показать, обновить, проверить, дополнить")
+    p.add_argument(
+        "action",
+        choices=["show", "refresh", "validate", "command", "deny", "image", "clear"],
+    )
+    p.add_argument("verb", nargs="?", default=None, help="add|replace|clear|set")
     p.add_argument("--target", default=None)
     p.add_argument("--stack", default=None)
+    p.add_argument("--component", default=None, help="корень компонента в адаптере")
+    p.add_argument("--kind", choices=["lint", "test"], default=None)
+    p.add_argument("--file", default=None, help="JSON-файл находок или - (stdin)")
+    p.add_argument("--text", default=None, help="JSON/текст находок")
+    p.add_argument("--value", default=None, help="образ песочницы для image set")
     p.set_defaults(handler=cmd_adapter, cmd_hint="adapter")
 
     p = sub.add_parser("doctor", help="самодиагностика")

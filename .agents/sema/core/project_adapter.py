@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from pathlib import Path
 
 import plugins
@@ -19,9 +20,35 @@ from paths import SEMA_ROOT, now_iso, project_root, read_json, write_json
 from state import SemaError
 
 SCHEMA_VERSION = 1
+FINDINGS_VERSION = 1
+COMMAND_KINDS = ("lint", "test")
+COMMAND_KEYS = frozenset(
+    {
+        "name",
+        "argv",
+        "kind",
+        "cwd",
+        "timeout",
+        "fail_if_output",
+        "raw_log",
+        "infra_markers",
+        "fail_markers",
+        "env",
+    }
+)
+ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+STACK_ID = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+IMAGE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]*$")
 PROJECT_DIR = SEMA_ROOT / "project"
 ADAPTER_PATH = PROJECT_DIR / "adapter.json"
 REL_PATH = "project/adapter.json"
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        return path == root or root in path.parents
+    except (OSError, ValueError):
+        return False
 
 
 def _resolved(path: Path | str) -> Path:
@@ -29,6 +56,230 @@ def _resolved(path: Path | str) -> Path:
         return Path(path).expanduser().resolve()
     except OSError:
         return Path(path).expanduser().absolute()
+
+
+def _unique(items: list[str]) -> list[str]:
+    result: list[str] = []
+    for item in items:
+        if item and item not in result:
+            result.append(item)
+    return result
+
+
+def empty_findings() -> dict:
+    return {
+        "version": FINDINGS_VERSION,
+        "commands": {},
+        "policy": {"deny": []},
+        "sandbox": {"images": {}},
+    }
+
+
+def _normalize_markers(value, field: str) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        raise SemaError(f"{field}: ожидается список строк")
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise SemaError(f"{field}: элементы должны быть непустыми строками")
+        if "\x00" in item:
+            raise SemaError(f"{field}: недопустимый символ NUL")
+        result.append(item.strip())
+    return result[:100]
+
+
+def _normalize_env(value) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise SemaError("env: ожидается объект строковых переменных")
+    result: dict[str, str] = {}
+    for name, raw in value.items():
+        if not isinstance(name, str) or not ENV_KEY.fullmatch(name):
+            raise SemaError(f"env: недопустимое имя переменной {name!r}")
+        if not isinstance(raw, str) or "\x00" in raw:
+            raise SemaError(f"env.{name}: ожидается строка без NUL")
+        if len(raw) > 4096:
+            raise SemaError(f"env.{name}: слишком длинное значение")
+        if len(result) >= 128:
+            raise SemaError("env: слишком много переменных")
+        result[name] = raw
+    return result
+
+
+def normalize_command(
+    raw: dict,
+    kind: str,
+    *,
+    target: Path | None = None,
+) -> dict:
+    """Проверить и нормализовать одну записанную команду проверки."""
+    if not isinstance(raw, dict):
+        raise SemaError("Команда должна быть JSON-объектом")
+    unknown = sorted(set(raw) - COMMAND_KEYS)
+    if unknown:
+        raise SemaError(f"Неизвестные поля команды: {', '.join(unknown)}")
+    argv_raw = raw.get("argv")
+    if not isinstance(argv_raw, (list, tuple)) or not argv_raw:
+        raise SemaError("argv: нужен непустой список аргументов")
+    if len(argv_raw) > 256:
+        raise SemaError("argv: слишком много аргументов")
+    argv: list[str] = []
+    for index, part in enumerate(argv_raw):
+        if not isinstance(part, str) or "\x00" in part:
+            raise SemaError(f"argv[{index}]: ожидается строка без NUL")
+        if len(part) > 8192:
+            raise SemaError(f"argv[{index}]: слишком длинный аргумент")
+        if index == 0 and not part.strip():
+            raise SemaError("argv[0]: пустой исполняемый файл")
+        argv.append(part)
+    declared_kind = raw.get("kind")
+    if declared_kind not in (None, "", kind):
+        raise SemaError(
+            f"kind команды {declared_kind!r} не совпадает с выбранным {kind!r}"
+        )
+
+    name_raw = raw.get("name")
+    if name_raw is None:
+        name = " ".join(argv)
+    elif isinstance(name_raw, str) and name_raw.strip():
+        name = " ".join(name_raw.splitlines()).strip()
+    else:
+        raise SemaError("name: ожидается непустая строка")
+    if len(name) > 500:
+        raise SemaError("name: слишком длинное имя команды")
+
+    item: dict = {"name": name, "argv": argv, "kind": kind}
+
+    cwd_raw = raw.get("cwd")
+    if cwd_raw is not None and cwd_raw != "":
+        if not isinstance(cwd_raw, str) or "\x00" in cwd_raw or not cwd_raw.strip():
+            raise SemaError("cwd: ожидается непустой путь")
+        cwd = Path(cwd_raw).expanduser()
+        if not cwd.is_absolute():
+            if target is None:
+                raise SemaError("cwd: относительный путь допустим только внутри цели")
+            cwd = target / cwd
+        try:
+            cwd_resolved = cwd.resolve()
+        except OSError as exc:
+            raise SemaError(f"cwd: не удалось разрешить путь {cwd_raw}: {exc}") from exc
+        if target is not None and not _inside(cwd_resolved, target):
+            raise SemaError(f"cwd выходит за корень цели: {cwd_raw}")
+        item["cwd"] = str(cwd_resolved)
+
+    if "timeout" in raw and raw["timeout"] is not None:
+        timeout = raw["timeout"]
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+            raise SemaError("timeout: ожидается положительное целое число секунд")
+        if timeout > 86400:
+            raise SemaError("timeout: слишком большой (максимум 86400 секунд)")
+        item["timeout"] = timeout
+    for flag in ("fail_if_output", "raw_log"):
+        if flag in raw:
+            if not isinstance(raw[flag], bool):
+                raise SemaError(f"{flag}: ожидается true или false")
+            if raw[flag]:
+                item[flag] = True
+    for field in ("infra_markers", "fail_markers"):
+        if field in raw and raw[field] is not None:
+            markers = _normalize_markers(raw[field], field)
+            if markers:
+                item[field] = markers
+    if "env" in raw and raw["env"] is not None:
+        env = _normalize_env(raw["env"])
+        if env:
+            item["env"] = env
+    return item
+
+
+def _normalize_image(value, stack: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise SemaError(f"Образ для стека {stack}: нужна непустая строка")
+    image = value.strip()
+    if len(image) > 255 or not IMAGE_REF.fullmatch(image):
+        raise SemaError(f"Образ для стека {stack}: недопустимая ссылка {value!r}")
+    return image
+
+
+def normalize_findings(raw, *, target: Path | None = None) -> dict:
+    """Проверить сохранённый блок находок агента."""
+    result = empty_findings()
+    if raw is None:
+        return result
+    if not isinstance(raw, dict):
+        raise SemaError("findings: ожидается JSON-объект")
+    version = raw.get("version", FINDINGS_VERSION)
+    if isinstance(version, bool) or not isinstance(version, int) or version != FINDINGS_VERSION:
+        raise SemaError(f"findings: неподдерживаемая версия {version!r}")
+
+    commands_raw = raw.get("commands") or {}
+    if not isinstance(commands_raw, dict):
+        raise SemaError("findings.commands: ожидается объект по компонентам")
+    for component_id in sorted(str(key) for key in commands_raw):
+        kind_map = commands_raw.get(component_id)
+        if not isinstance(kind_map, dict):
+            raise SemaError(f"findings.commands.{component_id}: ожидается объект")
+        normalized_kinds: dict = {}
+        for kind, entry in kind_map.items():
+            kind_name = str(kind).strip().lower()
+            if kind_name not in COMMAND_KINDS:
+                raise SemaError(f"findings.commands.{component_id}.{kind}: вид проверки неизвестен")
+            if not isinstance(entry, dict):
+                raise SemaError(f"findings.commands.{component_id}.{kind_name}: ожидается объект")
+            mode = str(entry.get("mode") or "append").strip().lower()
+            if mode not in ("append", "replace"):
+                raise SemaError(
+                    f"findings.commands.{component_id}.{kind_name}: режим {mode!r} неизвестен"
+                )
+            raw_commands = entry.get("commands")
+            if not isinstance(raw_commands, list):
+                raise SemaError(
+                    f"findings.commands.{component_id}.{kind_name}.commands: ожидается список"
+                )
+            normalized = [
+                normalize_command(command, kind_name, target=target)
+                for command in raw_commands
+            ]
+            normalized_kinds[kind_name] = {"mode": mode, "commands": normalized}
+        if normalized_kinds:
+            result["commands"][component_id] = normalized_kinds
+
+    policy_raw = raw.get("policy") or {}
+    if not isinstance(policy_raw, dict):
+        raise SemaError("findings.policy: ожидается объект")
+    deny_raw = policy_raw.get("deny") or []
+    if not isinstance(deny_raw, (list, tuple)):
+        raise SemaError("findings.policy.deny: ожидается список путей")
+    deny: list[str] = []
+    for item in deny_raw:
+        if not isinstance(item, str) or not item.strip():
+            raise SemaError("findings.policy.deny: элементы должны быть непустыми строками")
+        if target is not None:
+            import policy as policy_mod
+
+            pattern = policy_mod.normalize_pattern(item, root=target)
+        else:
+            pattern = item.strip().replace("\\", "/")
+        if pattern not in deny:
+            deny.append(pattern)
+    result["policy"]["deny"] = deny
+
+    sandbox_raw = raw.get("sandbox") or {}
+    if not isinstance(sandbox_raw, dict):
+        raise SemaError("findings.sandbox: ожидается объект")
+    images_raw = sandbox_raw.get("images") or {}
+    if not isinstance(images_raw, dict):
+        raise SemaError("findings.sandbox.images: ожидается объект по стекам")
+    for raw_stack, raw_image in images_raw.items():
+        stack = str(raw_stack).strip().lower()
+        if not STACK_ID.fullmatch(stack):
+            raise SemaError(f"findings.sandbox.images: недопустимый стек {raw_stack!r}")
+        result["sandbox"]["images"][stack] = _normalize_image(raw_image, stack)
+    return result
+
+
+def findings_for_update(data: dict, goal: Path) -> dict:
+    """Валидированные находки текущего адаптера для изменения."""
+    return normalize_findings(data.get("findings"), target=goal)
 
 
 def _default_policy(target: Path):
@@ -87,7 +338,13 @@ def _component_roots(
     return list(roots)
 
 
-def build(target: Path, *, stack: str | None = None, policy=None) -> dict:
+def build(
+    target: Path,
+    *,
+    stack: str | None = None,
+    policy=None,
+    findings: dict | None = None,
+) -> dict:
     """Собрать данные адаптера для цели, не записывая файл."""
     target = _resolved(target)
     if not target.exists():
@@ -98,6 +355,9 @@ def build(target: Path, *, stack: str | None = None, policy=None) -> dict:
     if not primary and roots:
         primary = roots[0][0]
     ordered = _component_roots(roots, primary)
+    normalized_findings = normalize_findings(findings, target=target)
+    finding_commands = normalized_findings["commands"]
+    finding_images = normalized_findings["sandbox"]["images"]
 
     pol = policy if policy is not None else _default_policy(target)
     components: list[dict] = []
@@ -127,21 +387,39 @@ def build(target: Path, *, stack: str | None = None, policy=None) -> dict:
                 )
             except Exception:
                 commands = []
-            if kind == "test" and index == 0:
-                try:
-                    import toolchain
-
-                    core_tests = toolchain._core_tests_command(target)
-                except Exception:
-                    core_tests = None
-                if core_tests:
-                    commands = list(commands) + [core_tests]
             capabilities[kind] = [
                 _clean_command(command, kind, root, relative)
                 for command in commands
                 if isinstance(command, dict)
             ]
+
+        component_id = plugin_id if relative == "." else f"{plugin_id}:{relative}"
+        overrides = finding_commands.get(component_id) or {}
+        for kind in COMMAND_KINDS:
+            override = overrides.get(kind)
+            if not isinstance(override, dict):
+                continue
+            recorded = copy.deepcopy(override.get("commands") or [])
+            if override.get("mode") == "replace":
+                capabilities[kind] = recorded
+            else:
+                capabilities[kind] = list(capabilities.get(kind) or []) + recorded
+
+        if index == 0:
+            try:
+                import toolchain
+
+                core_tests = toolchain._core_tests_command(target)
+            except Exception:
+                core_tests = None
+            if core_tests:
+                capabilities["test"] = list(capabilities.get("test") or []) + [
+                    _clean_command(core_tests, "test", root, relative)
+                ]
+
         image = str(descriptor.get("sandbox_image") or plugins.sandbox_image(plugin_id) or "")
+        if finding_images.get(plugin_id):
+            image = finding_images[plugin_id]
         deny = [
             str(item)
             for item in (descriptor.get("policy_deny") or plugins.policy_patterns(plugin_id) or [])
@@ -154,7 +432,6 @@ def build(target: Path, *, stack: str | None = None, policy=None) -> dict:
             images[plugin_id] = image
         if plugin_id not in used_plugins:
             used_plugins.append(plugin_id)
-        component_id = plugin_id if relative == "." else f"{plugin_id}:{relative}"
         components.append(
             {
                 "id": component_id,
@@ -170,6 +447,12 @@ def build(target: Path, *, stack: str | None = None, policy=None) -> dict:
             }
         )
 
+    for stack_name, image in finding_images.items():
+        images[stack_name] = image
+    for item in normalized_findings["policy"]["deny"]:
+        if item not in top_deny:
+            top_deny.append(item)
+
     provenance = plugins.provenance(used_plugins)
     provenance["core"] = {"schema": SCHEMA_VERSION}
     return {
@@ -182,7 +465,24 @@ def build(target: Path, *, stack: str | None = None, policy=None) -> dict:
         "policy": {"deny": top_deny},
         "sandbox": {"images": images},
         "components": components,
+        "findings": normalized_findings,
     }
+
+
+def findings_warnings(data: dict) -> list[str]:
+    """Записи находок, которые не удалось применить к компонентам адаптера."""
+    warnings: list[str] = []
+    components = [item for item in (data.get("components") or []) if isinstance(item, dict)]
+    ids = {str(item.get("id") or ""): item for item in components}
+    stacks = {str(item.get("stack") or "") for item in components}
+    findings = normalize_findings(data.get("findings"))
+    for component_id in sorted(findings["commands"]):
+        if component_id not in ids:
+            warnings.append(f"находки команд для неизвестного компонента {component_id}")
+    for stack_name in sorted(findings["sandbox"]["images"]):
+        if stack_name not in stacks:
+            warnings.append(f"образ для стека {stack_name} не найден среди компонентов")
+    return warnings
 
 
 def save(data: dict, path: Path | None = None) -> Path:
@@ -197,10 +497,20 @@ def load(path: Path | None = None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def refresh(target: Path | None = None, *, stack: str | None = None, policy=None) -> dict:
-    """Перегенерировать и сохранить адаптер проекта."""
+def refresh(
+    target: Path | None = None,
+    *,
+    stack: str | None = None,
+    policy=None,
+    findings: dict | None = None,
+) -> dict:
+    """Перегенерировать и сохранить адаптер, сохранив находки агента."""
     goal = _resolved(target) if target is not None else project_root()
-    data = build(goal, stack=stack, policy=policy)
+    if findings is None:
+        existing = load()
+        if existing is not None and covers(existing, goal):
+            findings = existing.get("findings")
+    data = build(goal, stack=stack, policy=policy, findings=findings)
     save(data)
     return data
 
@@ -214,6 +524,13 @@ def stale_reason(data: dict) -> str:
             f"версия схемы адаптера {data.get('version')!r} "
             f"не совпадает с {SCHEMA_VERSION}"
         )
+    try:
+        normalize_findings(
+            data.get("findings"),
+            target=_resolved(str(data.get("target") or ".")),
+        )
+    except (SemaError, OSError, ValueError) as exc:
+        return f"блок находок адаптера повреждён: {exc}"
     provenance = data.get("provenance")
     if not isinstance(provenance, dict):
         return "нет провенанса адаптера"
@@ -288,6 +605,283 @@ def inspect(target: Path | str | None = None) -> dict:
         "reason": reason,
         "target": data.get("target", ""),
         "data": data,
+    }
+
+
+def _goal_from(data: dict, target: Path | str) -> Path:
+    return _resolved(str(data.get("target") or target))
+
+
+def _load_for_update(target: Path | str) -> dict:
+    data = fresh_for(target)
+    if data is None:
+        data = refresh(Path(target))
+    return data
+
+
+def _canonical_stack(value: str) -> str:
+    stack = str(value or "").strip().lower()
+    if not stack:
+        return ""
+    return plugins.aliases().get(stack, stack)
+
+
+def _component_id(item: dict) -> str:
+    return str(item.get("id") or item.get("stack") or "")
+
+
+def component_by_selector(data: dict, *, stack: str = "", component: str = "") -> dict:
+    """Найти компонент адаптера по стеку и/или относительному корню."""
+    components = [item for item in (data.get("components") or []) if isinstance(item, dict)]
+    if not components:
+        raise SemaError("В адаптере проекта нет компонентов")
+    available = ", ".join(
+        f"{item.get('root')} ({item.get('stack')})" for item in components
+    )
+    raw_component = str(component or "").strip()
+    wanted_stack = _canonical_stack(stack)
+    if raw_component:
+        normalized = raw_component.replace("\\", "/")
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        normalized = normalized.strip("/") or "."
+        matches = [
+            item
+            for item in components
+            if (
+                str(item.get("root") or "").replace("\\", "/").strip("/").lower()
+                == normalized.lower()
+                or _component_id(item).lower() == raw_component.lower()
+            )
+        ]
+        if not matches:
+            raise SemaError(
+                f"Компонент {raw_component!r} не найден. Доступны: {available}"
+            )
+        if wanted_stack:
+            matches = [
+                item for item in matches if str(item.get("stack") or "") == wanted_stack
+            ]
+            if not matches:
+                raise SemaError(
+                    f"Компонент {raw_component!r} не относится к стеку {wanted_stack}. "
+                    f"Доступны: {available}"
+                )
+        return matches[0]
+    if wanted_stack:
+        matches = [
+            item for item in components if str(item.get("stack") or "") == wanted_stack
+        ]
+        if not matches:
+            raise SemaError(
+                f"Компонент со стеком {wanted_stack!r} не найден. Доступны: {available}"
+            )
+        for item in matches:
+            if item.get("primary"):
+                return item
+        return matches[0]
+    for item in components:
+        if item.get("primary"):
+            return item
+    return components[0]
+
+
+def _component_root(goal: Path, item: dict) -> Path:
+    relative = str(item.get("root") or ".").replace("\\", "/").strip("/") or "."
+    root = goal if relative == "." else (goal / relative).resolve()
+    if not _inside(root, goal):
+        raise SemaError(f"Корень компонента вне цели адаптера: {relative}")
+    return root
+
+
+def _rebuild(target: Path | str, data: dict, findings: dict) -> dict:
+    goal = _goal_from(data, target)
+    normalized = normalize_findings(findings, target=goal)
+    result = build(goal, stack=data.get("stack") or None, findings=normalized)
+    save(result)
+    return result
+
+
+def set_command_finding(
+    target: Path | str,
+    *,
+    kind: str,
+    mode: str,
+    commands: list[dict],
+    stack: str = "",
+    component: str = "",
+) -> tuple[dict, dict, list[dict]]:
+    """Записать находку агента: команды lint/test для компонента."""
+    kind_name = str(kind or "").strip().lower()
+    if kind_name not in COMMAND_KINDS:
+        raise SemaError(f"Вид проверки должен быть одним из: {', '.join(COMMAND_KINDS)}")
+    mode_name = str(mode or "").strip().lower()
+    if mode_name not in ("append", "replace"):
+        raise SemaError("Режим команд: append или replace")
+    if not isinstance(commands, list) or not commands:
+        raise SemaError("Нужна хотя бы одна команда проверки")
+
+    data = _load_for_update(target)
+    goal = _goal_from(data, target)
+    selected = component_by_selector(data, stack=stack, component=component)
+    root = _component_root(goal, selected)
+    policy = _default_policy(goal)
+    records: list[dict] = []
+    for raw in commands:
+        if not isinstance(raw, dict):
+            raise SemaError("Каждая команда должна быть JSON-объектом")
+        item = dict(raw)
+        if item.get("cwd") in (None, ""):
+            item["cwd"] = str(root)
+        normalized = normalize_command(item, kind_name, target=goal)
+        if policy is not None:
+            denied, reason = policy.command_denied(" ".join(normalized["argv"]))
+            if denied:
+                raise SemaError(f"Команда отклонена политикой: {reason}")
+            cwd = Path(normalized.get("cwd") or str(root))
+            if policy.is_denied(cwd):
+                raise SemaError(
+                    f"Рабочий каталог команды запрещён политикой: {policy.reason(cwd)}"
+                )
+        records.append(normalized)
+
+    findings = findings_for_update(data, goal)
+    component_id = _component_id(selected)
+    findings["commands"].setdefault(component_id, {})[kind_name] = {
+        "mode": mode_name,
+        "commands": records,
+    }
+    result = _rebuild(target, data, findings)
+    return result, selected, records
+
+
+def clear_command_finding(
+    target: Path | str,
+    *,
+    kind: str,
+    stack: str = "",
+    component: str = "",
+) -> tuple[dict, dict, bool]:
+    kind_name = str(kind or "").strip().lower()
+    if kind_name not in COMMAND_KINDS:
+        raise SemaError(f"Вид проверки должен быть одним из: {', '.join(COMMAND_KINDS)}")
+    data = _load_for_update(target)
+    goal = _goal_from(data, target)
+    selected = component_by_selector(data, stack=stack, component=component)
+    findings = findings_for_update(data, goal)
+    component_id = _component_id(selected)
+    kinds = findings["commands"].get(component_id) or {}
+    removed = bool(kinds.pop(kind_name, None))
+    if not kinds and component_id in findings["commands"]:
+        del findings["commands"][component_id]
+    if not removed:
+        return data, selected, False
+    return _rebuild(target, data, findings), selected, True
+
+
+def add_policy_findings(target: Path | str, patterns: list[str]) -> tuple[dict, list[str]]:
+    if not isinstance(patterns, list) or not patterns:
+        raise SemaError("Нужно хотя бы одно исключение")
+    data = _load_for_update(target)
+    goal = _goal_from(data, target)
+    import policy as policy_mod
+
+    normalized: list[str] = []
+    for raw in patterns:
+        if not isinstance(raw, str) or not raw.strip():
+            raise SemaError("Исключение должно быть непустой строкой")
+        value = policy_mod.normalize_pattern(raw, root=goal)
+        if value not in normalized:
+            normalized.append(value)
+    findings = findings_for_update(data, goal)
+    added: list[str] = []
+    for pattern in normalized:
+        if pattern not in findings["policy"]["deny"]:
+            findings["policy"]["deny"].append(pattern)
+            added.append(pattern)
+    if not added:
+        return data, []
+    return _rebuild(target, data, findings), added
+
+
+def clear_policy_findings(target: Path | str) -> tuple[dict, int]:
+    data = _load_for_update(target)
+    goal = _goal_from(data, target)
+    findings = findings_for_update(data, goal)
+    count = len(findings["policy"]["deny"])
+    if not count:
+        return data, 0
+    findings["policy"]["deny"] = []
+    return _rebuild(target, data, findings), count
+
+
+def set_image_finding(
+    target: Path | str,
+    stack: str,
+    image: str,
+) -> tuple[dict, str, str]:
+    stack_name = _canonical_stack(stack)
+    if not stack_name:
+        raise SemaError("Укажи стек: --stack <стек>")
+    image_ref = _normalize_image(image, stack_name)
+    data = _load_for_update(target)
+    goal = _goal_from(data, target)
+    components = [
+        item for item in (data.get("components") or []) if isinstance(item, dict)
+    ]
+    if not any(str(item.get("stack") or "") == stack_name for item in components):
+        available = ", ".join(
+            sorted({str(item.get("stack") or "") for item in components})
+        )
+        raise SemaError(
+            f"Стек {stack_name!r} не найден среди компонентов (есть: {available or 'нет'})"
+        )
+    findings = findings_for_update(data, goal)
+    findings["sandbox"]["images"][stack_name] = image_ref
+    return _rebuild(target, data, findings), stack_name, image_ref
+
+
+def clear_image_findings(target: Path | str, stack: str = "") -> tuple[dict, list[str]]:
+    data = _load_for_update(target)
+    goal = _goal_from(data, target)
+    findings = findings_for_update(data, goal)
+    images = findings["sandbox"]["images"]
+    if stack:
+        stack_name = _canonical_stack(stack)
+        removed = [stack_name] if stack_name in images else []
+        if removed:
+            del images[stack_name]
+    else:
+        removed = sorted(images)
+        images.clear()
+    if not removed:
+        return data, []
+    return _rebuild(target, data, findings), removed
+
+
+def clear_all_findings(target: Path | str) -> tuple[dict, dict]:
+    data = _load_for_update(target)
+    goal = _goal_from(data, target)
+    findings = findings_for_update(data, goal)
+    stats = findings_stats({"findings": findings})
+    if not any(stats.values()):
+        return data, stats
+    return _rebuild(target, data, empty_findings()), stats
+
+
+def findings_stats(data: dict) -> dict:
+    findings = normalize_findings(data.get("findings"))
+    command_overrides = 0
+    commands = 0
+    for kinds in findings["commands"].values():
+        for entry in kinds.values():
+            command_overrides += 1
+            commands += len(entry.get("commands") or [])
+    return {
+        "command_overrides": command_overrides,
+        "commands": commands,
+        "deny": len(findings["policy"]["deny"]),
+        "images": len(findings["sandbox"]["images"]),
     }
 
 

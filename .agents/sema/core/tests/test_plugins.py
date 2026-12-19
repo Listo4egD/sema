@@ -251,6 +251,317 @@ class ProjectAdapterTest(SemaCLITestCase):
         self.assertEqual(Path(refreshed["target"]).resolve(), app.resolve())
         self.assertTrue((installed / "runs" / "keep").is_dir())
 
+    def test_findings_commands_persist_and_execute(self) -> None:
+        self._multi_project()
+        self.cli("init", self.target, "--apply")
+        custom = self.target / "custom"
+        custom.mkdir()
+        script = (
+            "import os, pathlib; "
+            "assert os.environ.get('SEMA_FLAG') == 'on'; "
+            "assert pathlib.Path.cwd().name == 'custom'; "
+            "print('sentinel-ok')"
+        )
+        payload = {
+            "name": "custom lint sentinel",
+            "argv": [sys.executable, "-c", script],
+            "kind": "lint",
+            "cwd": "custom",
+            "env": {"SEMA_FLAG": "on"},
+        }
+        out = self.cli(
+            "adapter",
+            "command",
+            "replace",
+            "--target",
+            self.target,
+            "--stack",
+            "python",
+            "--kind",
+            "lint",
+            "--file",
+            "-",
+            stdin=json.dumps(payload),
+        ).stdout
+        self.assertIn("Находка сохранена", out)
+        adapter_path = self.root / "project" / "adapter.json"
+        data = json.loads(adapter_path.read_text(encoding="utf-8"))
+        python = next(item for item in data["components"] if item["stack"] == "python")
+        self.assertEqual(
+            [item["name"] for item in python["capabilities"]["lint"]],
+            ["custom lint sentinel"],
+        )
+        saved = python["capabilities"]["lint"][0]
+        self.assertEqual(Path(saved["cwd"]).resolve(), custom.resolve())
+        self.assertEqual(saved["env"], {"SEMA_FLAG": "on"})
+        self.assertEqual(
+            data["findings"]["commands"]["python"]["lint"]["mode"], "replace"
+        )
+
+        self.cli("adapter", "refresh", "--target", self.target)
+        refreshed = json.loads(adapter_path.read_text(encoding="utf-8"))
+        python = next(item for item in refreshed["components"] if item["stack"] == "python")
+        self.assertEqual(
+            [item["name"] for item in python["capabilities"]["lint"]],
+            ["custom lint sentinel"],
+        )
+        self.assertEqual(
+            refreshed["findings"]["commands"]["python"]["lint"]["mode"], "replace"
+        )
+
+        report = json.loads(
+            self._py(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                f"sys.path.insert(0, {str(self.root / 'core')!r})\n"
+                "import toolchain\n"
+                f"target = Path({str(self.target)!r})\n"
+                "results = toolchain.run_all(toolchain.linters(target, 'python'), target)\n"
+                "print(json.dumps({"
+                "'status': toolchain.classify(results), "
+                "'out': results[0]['out'], "
+                "'cwd': results[0].get('sandbox')"
+                "}))\n"
+            )
+        )
+        self.assertEqual(report["status"], "pass")
+        self.assertIn("sentinel-ok", report["out"])
+
+        self.cli(
+            "adapter",
+            "command",
+            "clear",
+            "--target",
+            self.target,
+            "--stack",
+            "python",
+            "--kind",
+            "lint",
+        )
+        cleared = json.loads(adapter_path.read_text(encoding="utf-8"))
+        python = next(item for item in cleared["components"] if item["stack"] == "python")
+        names = [item["name"] for item in python["capabilities"]["lint"]]
+        self.assertIn("compileall", names)
+        self.assertNotIn("custom lint sentinel", names)
+        self.assertEqual(cleared["findings"]["commands"], {})
+        self.cli("adapter", "validate", "--target", self.target, expect=0)
+
+    def test_findings_append_for_nested_component_and_clear(self) -> None:
+        self._multi_project()
+        self.cli("init", self.target, "--apply")
+        payload = {
+            "commands": [
+                {
+                    "name": "backend extra test",
+                    "argv": [sys.executable, "-c", "print('extra')"],
+                }
+            ]
+        }
+        out = self.cli(
+            "adapter",
+            "command",
+            "add",
+            "--target",
+            self.target,
+            "--component",
+            "Backend",
+            "--kind",
+            "test",
+            "--file",
+            "-",
+            stdin=json.dumps(payload),
+        ).stdout
+        self.assertIn("go:Backend", out)
+        adapter_path = self.root / "project" / "adapter.json"
+        data = json.loads(adapter_path.read_text(encoding="utf-8"))
+        go = next(item for item in data["components"] if item["stack"] == "go")
+        tests = go["capabilities"]["test"]
+        self.assertEqual(tests[-1]["name"], "backend extra test")
+        self.assertEqual(
+            Path(tests[-1]["cwd"]).resolve(), (self.target / "Backend").resolve()
+        )
+        self.assertIn("go test ./...", [item["name"] for item in tests])
+        self.assertEqual(data["findings"]["commands"]["go:Backend"]["test"]["mode"], "append")
+        python = next(item for item in data["components"] if item["stack"] == "python")
+        self.assertNotIn(
+            "backend extra test",
+            [item["name"] for item in python["capabilities"]["test"]],
+        )
+
+        self.cli(
+            "adapter",
+            "command",
+            "clear",
+            "--target",
+            self.target,
+            "--component",
+            "Backend",
+            "--kind",
+            "test",
+        )
+        cleared = json.loads(adapter_path.read_text(encoding="utf-8"))
+        go = next(item for item in cleared["components"] if item["stack"] == "go")
+        names = [item["name"] for item in go["capabilities"]["test"]]
+        self.assertNotIn("backend extra test", names)
+        self.assertIn("go test ./...", names)
+
+    def test_findings_policy_and_image_persist(self) -> None:
+        self._multi_project()
+        self.cli("init", self.target, "--apply")
+        self.cli(
+            "adapter",
+            "deny",
+            "add",
+            "--target",
+            self.target,
+            "--text",
+            "secrets/local.cfg,*.private",
+        )
+        self.cli(
+            "adapter",
+            "image",
+            "set",
+            "--target",
+            self.target,
+            "--stack",
+            "go",
+            "--value",
+            "golang:1.24-alpine",
+        )
+        adapter_path = self.root / "project" / "adapter.json"
+        self.cli("adapter", "refresh", "--target", self.target)
+        data = json.loads(adapter_path.read_text(encoding="utf-8"))
+        self.assertIn("secrets/local.cfg", data["policy"]["deny"])
+        self.assertIn("*.private", data["policy"]["deny"])
+        self.assertIn("export_presets.cfg", data["policy"]["deny"])
+        self.assertEqual(data["findings"]["policy"]["deny"], ["secrets/local.cfg", "*.private"])
+        go = next(item for item in data["components"] if item["stack"] == "go")
+        self.assertEqual(go["sandbox"]["image"], "golang:1.24-alpine")
+        self.assertEqual(data["sandbox"]["images"]["go"], "golang:1.24-alpine")
+
+        report = json.loads(
+            self._py(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                f"sys.path.insert(0, {str(self.root / 'core')!r})\n"
+                "import policy\n"
+                f"root = Path({str(self.target)!r})\n"
+                "pol = policy.Policy.for_root(root)\n"
+                "print(json.dumps({"
+                "'secret': pol.is_denied(root / 'secrets' / 'local.cfg'), "
+                "'private': pol.is_denied(root / 'x.private'), "
+                "'preset': pol.is_denied(root / 'export_presets.cfg')"
+                "}))\n"
+            )
+        )
+        self.assertTrue(report["secret"])
+        self.assertTrue(report["private"])
+        self.assertTrue(report["preset"])
+
+        self.cli(
+            "adapter",
+            "image",
+            "clear",
+            "--target",
+            self.target,
+            "--stack",
+            "go",
+        )
+        cleared_image = json.loads(adapter_path.read_text(encoding="utf-8"))
+        go = next(item for item in cleared_image["components"] if item["stack"] == "go")
+        self.assertEqual(go["sandbox"]["image"], "golang:1.23")
+        self.assertEqual(cleared_image["findings"]["sandbox"]["images"], {})
+
+        self.cli("adapter", "deny", "clear", "--target", self.target)
+        cleared_deny = json.loads(adapter_path.read_text(encoding="utf-8"))
+        self.assertNotIn("*.private", cleared_deny["policy"]["deny"])
+        self.assertIn("export_presets.cfg", cleared_deny["policy"]["deny"])
+        self.assertEqual(cleared_deny["findings"]["policy"]["deny"], [])
+        self.cli("adapter", "validate", "--target", self.target, expect=0)
+
+    def test_findings_reject_invalid_and_denied_commands(self) -> None:
+        self._multi_project()
+        self.cli("init", self.target, "--apply")
+        bad_field = {
+            "argv": [sys.executable, "-c", "print(1)"],
+            "shell": "echo hacked",
+        }
+        proc = self.cli(
+            "adapter",
+            "command",
+            "add",
+            "--target",
+            self.target,
+            "--stack",
+            "python",
+            "--kind",
+            "lint",
+            "--file",
+            "-",
+            stdin=json.dumps(bad_field),
+            expect=5,
+        )
+        self.assertIn("Неизвестные поля команды: shell", proc.stderr)
+
+        escape = {
+            "argv": [sys.executable, "-c", "print(1)"],
+            "cwd": "../outside",
+        }
+        proc = self.cli(
+            "adapter",
+            "command",
+            "add",
+            "--target",
+            self.target,
+            "--stack",
+            "python",
+            "--kind",
+            "lint",
+            "--file",
+            "-",
+            stdin=json.dumps(escape),
+            expect=5,
+        )
+        self.assertIn("cwd выходит за корень цели", proc.stderr)
+
+        denied = {"argv": ["cat", "secrets/local.cfg"]}
+        proc = self.cli(
+            "adapter",
+            "command",
+            "add",
+            "--target",
+            self.target,
+            "--stack",
+            "python",
+            "--kind",
+            "lint",
+            "--file",
+            "-",
+            stdin=json.dumps(denied),
+            expect=5,
+        )
+        self.assertIn("политик", proc.stderr)
+
+        proc = self.cli(
+            "adapter",
+            "command",
+            "add",
+            "--target",
+            self.target,
+            "--stack",
+            "python",
+            "--kind",
+            "lint",
+            "--file",
+            "-",
+            stdin="[]",
+            expect=5,
+        )
+        self.assertIn("JSON-массив команд", proc.stderr)
+
+        data = json.loads((self.root / "project" / "adapter.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["findings"]["commands"], {})
+
     def test_adapter_show_without_adapter_and_doctor(self) -> None:
         out = self.cli("adapter", "show", "--target", self.target).stdout
         self.assertIn("не сгенерирован", out)

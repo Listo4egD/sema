@@ -216,7 +216,12 @@ def docker_ready() -> bool:
     return _DOCKER_READY
 
 
-def _docker_wrap(argv: list[str], target: Path, image: str) -> list[str]:
+def _docker_wrap(
+    argv: list[str],
+    target: Path,
+    image: str,
+    env: dict[str, str] | None = None,
+) -> list[str]:
     mapped = list(argv)
     if mapped and Path(mapped[0]).is_absolute():
         if Path(mapped[0]).name.lower().startswith("python"):
@@ -224,18 +229,25 @@ def _docker_wrap(argv: list[str], target: Path, image: str) -> list[str]:
         else:
             mapped[0] = Path(mapped[0]).name
     volume = f"{str(target).replace(chr(92), '/')}:/app"
-    return ["docker", "run", "--rm", "-v", volume, "-w", "/app", image] + mapped
+    extra: list[str] = []
+    for name, value in (env or {}).items():
+        extra.extend(["-e", f"{name}={value}"])
+    return ["docker", "run", "--rm", *extra, "-v", volume, "-w", "/app", image] + mapped
 
 
-def _child_env() -> dict[str, str] | None:
+def _child_env(extra: dict[str, str] | None = None) -> dict[str, str] | None:
     """Окружение дочернего процесса без дублирующихся регистров на Windows.
 
     На Windows имена переменных регистронезависимы, и HTTPS_PROXY с https_proxy
     одновременно ломают PowerShell/Start-Process. Оставляем только верхний
-    регистр, а на не-Windows возвращаем None, чтобы наследовать окружение как есть.
+    регистр. Дополнительные переменные из команды накладываются поверх.
     """
     if os.name != "nt":
-        return None
+        if not extra:
+            return None
+        env = dict(os.environ)
+        env.update(extra)
+        return env
     env: dict[str, str] = {}
     for name, value in os.environ.items():
         if name.isupper():
@@ -244,6 +256,11 @@ def _child_env() -> dict[str, str] | None:
     for name, value in os.environ.items():
         if name.upper() in taken:
             continue
+        env[name] = value
+    for name, value in (extra or {}).items():
+        for existing in list(env):
+            if existing.upper() == name.upper() and existing != name:
+                del env[existing]
         env[name] = value
     return env
 
@@ -309,12 +326,13 @@ def run_command(
     argv = list(command["argv"])
     mode = sandbox
     workdir = Path(command.get("cwd") or target)
+    extra_env = command.get("env") if isinstance(command.get("env"), dict) else None
 
     if mode == "docker":
         if not _docker_available() or not image:
             mode = "subprocess"
         else:
-            argv = _docker_wrap(argv, workdir, image)
+            argv = _docker_wrap(argv, workdir, image, extra_env)
 
     result = {
         "name": command.get("name", " ".join(argv)),
@@ -339,7 +357,7 @@ def run_command(
             encoding="utf-8",
             errors="replace",
             shell=False,
-            env=_child_env(),
+            env=_child_env(extra_env),
             **no_window_kwargs(),
             **_session_kwargs(),
         )

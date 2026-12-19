@@ -74,6 +74,12 @@ CLI и Python запускаются системой автоматически
   /sema init [--exclude <путь>]           анализ проекта, экспертиза, политика
   /sema init --apply                      ...и сгенерировать адаптер проверок
   /sema adapter show|refresh|validate     адаптер проверок проекта
+  /sema adapter command add|replace|clear --kind lint|test [--component <корень>] --file -
+                                           проектные команды проверок (JSON, --file -)
+  /sema adapter deny add|clear [--file -]  доп. исключения адаптера (затем policy sync)
+  /sema adapter image set|clear --stack <стек> [--value <образ>]
+                                           образ песочницы для стека
+  /sema adapter clear                      очистить находки агента в адаптере
   /sema doctor                            самодиагностика
 
 Знания и агенты

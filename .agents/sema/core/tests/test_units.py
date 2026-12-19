@@ -654,6 +654,27 @@ class ChildEnvTest(unittest.TestCase):
             toolchain.run_command({"name": "echo", "argv": ["echo", "1"]}, self.tmp)
         self.assertIsNone(popen.call_args.kwargs["env"])
 
+    def test_child_env_merges_command_variables(self) -> None:
+        with mock.patch.object(toolchain.os, "name", "posix"), mock.patch.object(
+            toolchain.os, "environ", {"BASE": "1"}
+        ):
+            child = toolchain._child_env({"EXTRA": "2"})
+            mixed = toolchain._child_env({"BASE": "new"})
+        self.assertEqual(child, {"BASE": "1", "EXTRA": "2"})
+        self.assertEqual(mixed, {"BASE": "new"})
+
+    def test_docker_wrap_passes_command_env_into_container(self) -> None:
+        argv = toolchain._docker_wrap(
+            [sys.executable, "-m", "pytest"],
+            self.tmp,
+            "python:3.12-slim",
+            {"SEMA_MODE": "check"},
+        )
+        self.assertIn("-e", argv)
+        self.assertIn("SEMA_MODE=check", argv)
+        self.assertLess(argv.index("SEMA_MODE=check"), argv.index("python:3.12-slim"))
+        self.assertEqual(argv[-3:], ["python", "-m", "pytest"])
+
 
 class EnvironmentFailureTest(unittest.TestCase):
     """Сбой окружения при ненулевом коде — infra, провал тестов — fail."""
