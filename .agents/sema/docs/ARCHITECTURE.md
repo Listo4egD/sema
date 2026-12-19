@@ -220,7 +220,8 @@ Check commands come from two layers:
 1. **Generated project adapter** — `<SEMA_ROOT>/project/adapter.json`. It records the
    target, the primary stack, every project component, deterministic `lint`/`test`
    commands, the sandbox image and policy exclusions. The adapter carries provenance
-   (schema version, plugin versions and digests, catalog fingerprint).
+   (core version, schema and source digest, plugin versions and digests, catalog
+   fingerprint), so a core update also marks the adapter stale.
 2. **Plugin catalog in memory** — `plugins/<id>.py` is the fallback when the adapter is
    absent, belongs to another target or is stale. It is also the source used by
    `init --apply` and `adapter refresh` to materialize the adapter.
@@ -264,8 +265,8 @@ checks execute only recorded commands and never call an LLM.
 
 Commands are normalized once (absolute `cwd`, typed fields) and then executed by
 the universal runner; command `env` is passed both to subprocesses and to Docker
-containers via `-e`. Findings do not affect provenance: a stale catalog or schema
-still invalidates the adapter until refreshed.
+containers via `-e`. Findings do not affect provenance: a stale catalog, plugin or
+core source still invalidates the adapter until refreshed.
 
 Components that share one stack stay separate adapter components with their own
 roots and default `cwd`. At runtime `toolchain.commands` aggregates `lint`/`test`

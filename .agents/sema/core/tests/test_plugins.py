@@ -142,7 +142,10 @@ class ProjectAdapterTest(SemaCLITestCase):
         self.assertEqual(components["python"]["sandbox"]["image"], "python:3.12-slim")
         self.assertIn("export_presets.cfg", data["policy"]["deny"])
         self.assertIn("export_presets.cfg", components["godot"]["policy"]["deny"])
-        self.assertEqual(data["provenance"]["core"], {"schema": 1})
+        core_provenance = data["provenance"]["core"]
+        self.assertEqual(core_provenance["schema"], 1)
+        self.assertEqual(core_provenance["version"], 1)
+        self.assertEqual(len(core_provenance["digest"]), 64)
         self.assertTrue(data["provenance"]["catalog"])
         provenance_ids = {item["id"] for item in data["provenance"]["plugins"]}
         self.assertTrue({"python", "go", "godot"} <= provenance_ids)
@@ -204,6 +207,51 @@ class ProjectAdapterTest(SemaCLITestCase):
         self.assertIn("compileall", report["lint"])
         self.cli("adapter", "validate", "--target", self.target, expect=1)
         self.cli("adapter", "refresh", "--target", self.target, expect=0)
+        self.cli("adapter", "validate", "--target", self.target, expect=0)
+
+    def test_core_provenance_invalidates_adapter_until_refresh(self) -> None:
+        self._multi_project()
+        self.cli("init", self.target, "--apply")
+        adapter_path = self.root / "project" / "adapter.json"
+        original = json.loads(adapter_path.read_text(encoding="utf-8"))
+        digest = original["provenance"]["core"]["digest"]
+
+        cases = [
+            ({"version": 2}, "версия ядра обновилась"),
+            ({"digest": "0" * 64}, "код ядра изменился"),
+            ({"schema": 9}, "изменилась схема ядра"),
+            ({"digest": ""}, "нет провенанса ядра"),
+        ]
+        for patch, reason in cases:
+            with self.subTest(reason=reason):
+                data = json.loads(json.dumps(original))
+                data["provenance"]["core"].update(patch)
+                adapter_path.write_text(json.dumps(data), encoding="utf-8")
+                report = json.loads(
+                    self._py(
+                        "import json, sys\n"
+                        "from pathlib import Path\n"
+                        f"sys.path.insert(0, {str(self.root / 'core')!r})\n"
+                        "import project_adapter, toolchain\n"
+                        f"target = Path({str(self.target)!r})\n"
+                        "data = project_adapter.load()\n"
+                        "print(json.dumps({"
+                        "'reason': project_adapter.stale_reason(data), "
+                        "'fresh': project_adapter.fresh_for(target) is not None, "
+                        "'lint': [cmd['name'] for cmd in toolchain.linters(target, 'python')]"
+                        "}, ensure_ascii=False))\n"
+                    )
+                )
+                self.assertIn(reason, report["reason"])
+                self.assertFalse(report["fresh"])
+                self.assertIn("compileall", report["lint"])
+                self.cli("adapter", "validate", "--target", self.target, expect=1)
+
+        self.cli("adapter", "refresh", "--target", self.target, expect=0)
+        refreshed = json.loads(adapter_path.read_text(encoding="utf-8"))
+        self.assertEqual(refreshed["provenance"]["core"]["version"], 1)
+        self.assertEqual(refreshed["provenance"]["core"]["digest"], digest)
+        self.assertEqual(refreshed["provenance"]["core"]["schema"], 1)
         self.cli("adapter", "validate", "--target", self.target, expect=0)
 
     def test_adapter_applies_plugin_policy_patterns(self) -> None:

@@ -5,13 +5,15 @@
 политику; каталог плагинов используется только как запасной вариант в памяти,
 если адаптер ещё не сгенерирован или устарел.
 
-Провенанс (`provenance`) содержит версию схемы и отпечаток каталога плагинов,
-поэтому после обновления SEMA адаптер можно обнаружить устаревшим и
-перегенерировать командами `init --apply` или `adapter refresh`.
+Провенанс (`provenance`) содержит версию схемы, версию и SHA-256 кода ядра, а
+также версию и отпечаток каталога плагинов, поэтому после обновления SEMA адаптер
+можно обнаружить устаревшим и перегенерировать командами `init --apply` или
+`adapter refresh`.
 """
 from __future__ import annotations
 
 import copy
+import hashlib
 import re
 from pathlib import Path
 
@@ -20,6 +22,7 @@ from paths import SEMA_ROOT, now_iso, project_root, read_json, write_json
 from state import SemaError
 
 SCHEMA_VERSION = 1
+CORE_VERSION = 1
 FINDINGS_VERSION = 1
 COMMAND_KINDS = ("lint", "test")
 COMMAND_KEYS = frozenset(
@@ -64,6 +67,45 @@ def _unique(items: list[str]) -> list[str]:
         if item and item not in result:
             result.append(item)
     return result
+
+
+def core_digest() -> str:
+    """Детерминированный отпечаток кода ядра (без тестов и кэша)."""
+    root = SEMA_ROOT / "core"
+    files: list[Path] = []
+    if root.is_dir():
+        for path in root.rglob("*.py"):
+            try:
+                relative = path.relative_to(root)
+            except ValueError:
+                continue
+            if any(part in ("tests", "__pycache__") for part in relative.parts):
+                continue
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+            except OSError:
+                continue
+            files.append(path)
+    digest = hashlib.sha256()
+    for path in sorted(files, key=lambda item: item.relative_to(root).as_posix()):
+        relative = path.relative_to(root).as_posix()
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\0")
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"<unreadable>")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def core_provenance() -> dict:
+    return {
+        "schema": SCHEMA_VERSION,
+        "version": CORE_VERSION,
+        "digest": core_digest(),
+    }
 
 
 def empty_findings() -> dict:
@@ -464,7 +506,7 @@ def build(
             top_deny.append(item)
 
     provenance = plugins.provenance(used_plugins)
-    provenance["core"] = {"schema": SCHEMA_VERSION}
+    provenance["core"] = core_provenance()
     return {
         "version": SCHEMA_VERSION,
         "generated_at": now_iso(),
@@ -544,9 +586,20 @@ def stale_reason(data: dict) -> str:
     provenance = data.get("provenance")
     if not isinstance(provenance, dict):
         return "нет провенанса адаптера"
-    core = provenance.get("core") or {}
-    if isinstance(core, dict) and int(core.get("schema") or 0) not in (0, SCHEMA_VERSION):
+    core = provenance.get("core")
+    if not isinstance(core, dict) or not core.get("digest"):
+        return "нет провенанса ядра"
+    try:
+        core_schema = int(core.get("schema") or 0)
+        core_version = int(core.get("version") or 0)
+    except (TypeError, ValueError):
+        return "провенанс ядра повреждён"
+    if core_schema not in (0, SCHEMA_VERSION):
         return "изменилась схема ядра"
+    if core_version != CORE_VERSION:
+        return f"версия ядра обновилась: {core_version} → {CORE_VERSION}"
+    if core.get("digest") != core_digest():
+        return "код ядра изменился"
     if provenance.get("catalog") != plugins.catalog_fingerprint():
         return "каталог плагинов изменился"
     for entry in provenance.get("plugins") or []:
