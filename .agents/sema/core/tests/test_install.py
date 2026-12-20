@@ -93,7 +93,6 @@ class InstallTest(SemaCLITestCase):
         self.assertIn("sema.cmd", mentor)
 
         for relative in (
-            ".opencode/commands/sema.md",
             ".opencode/skills/sema/SKILL.md",
             ".claude/commands/sema.md",
         ):
@@ -129,10 +128,23 @@ class InstallTest(SemaCLITestCase):
             self.assertIn("`adapter ...`", text)
             self.assertIn("adapter command add|replace", text)
 
-        short = (app / ".opencode" / "commands" / "sema.md").read_text(encoding="utf-8")
-        self.assertNotIn("{{SEMA_HELP}}", short)
-        self.assertIn("Справка по командам", short)
-        self.assertIn("Python для этого не запускай", short)
+        command = (app / ".opencode" / "commands" / "sema.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("{{SEMA_HELP}}", command)
+        self.assertNotIn("{{SEMA_OFFLINE}}", command)
+        self.assertIn("agent: sema-mentor", command)
+        self.assertEqual(command.split("---", 2)[2].strip(), "/sema $ARGUMENTS")
+        self.assertNotIn("Запрос SEMA", command)
+        self.assertNotIn("Справка по командам", command)
+        self.assertNotIn("Python", command)
+        self.assertNotIn("write", command)
+
+        mentor = (app / ".opencode" / "agents" / "sema-mentor.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("отбрось этот префикс", mentor)
+        self.assertIn("Python не запускай", mentor)
 
     def test_install_creates_own_git_inside_parent_repo(self) -> None:
         if not shutil.which("git"):

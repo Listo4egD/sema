@@ -316,7 +316,9 @@ Project sources, the project `.git` and `.gitignore` are not modified.
 
 - OpenCode 2: `.opencode/agents/sema-{mentor,worker,tester,auditor,librarian}.md`,
   `.opencode/commands/sema.md`, `.opencode/skills/sema/SKILL.md`,
-  the `.opencode/plugins/sema-policy/` plugin;
+  the `.opencode/plugins/sema-policy/` plugin. OpenCode submits the expanded command template
+  as the visible user message, so `/sema` only forwards `/sema $ARGUMENTS`; the mentor protocol
+  and help live in `sema-mentor.md` and the skill;
 - Claude Code: `.claude/agents/sema-{worker,tester,auditor,librarian}.md`,
   `.claude/commands/sema.md` (the mentor protocol lives in the command, because the main session is primary),
   `.claude/skills/sema/SKILL.md`;
@@ -331,9 +333,10 @@ write, and only the core runs linters and tests. The mentor does not bypass the 
 shell: any write goes through a task and a worker, even for documents and prompts.
 `write`/`edit` being denied for the mentor is an expected role boundary, not a permissions error.
 Agent templates are filled with
-policy rules (`{{SEMA_POLICY_RULES}}`), and the command and skills receive static help
-(`{{SEMA_HELP}}`) and a Python boundary reminder (`{{SEMA_OFFLINE}}`). Therefore the host
-prints help and the system description itself, without starting the CLI.
+policy rules (`{{SEMA_POLICY_RULES}}`), and the agents and skills (plus the Claude Code
+command) receive static help (`{{SEMA_HELP}}`) and a Python boundary reminder
+(`{{SEMA_OFFLINE}}`). Therefore the host prints help and the system description itself,
+without starting the CLI.
 
 Mentor protocols route `adapter ...` to the corresponding core subcommand and instruct
 the mentor to persist project check commands, exclusions and sandbox images discovered

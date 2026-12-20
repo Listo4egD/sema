@@ -44,8 +44,9 @@ What happens:
 - agents are added to the project: `.opencode/agents/sema-*.md`, `.claude/agents/sema-*.md`, and the `/sema` command;
 - skills are added: `.opencode/skills/sema/SKILL.md` and `.claude/skills/sema/SKILL.md` —
   they can be loaded without the command whenever the conversation is about SEMA;
-- command help is embedded in the agents, command and skills: `/sema --help` is answered by the host,
-  Python is not started for this;
+- command help is embedded in the agents and skills (and the Claude Code command): `/sema --help` is answered by the host,
+  Python is not started for this. The OpenCode `/sema` command only forwards `/sema $ARGUMENTS`,
+  so its internal protocol is never shown as the user's message;
 - exclusion policy rules and hooks are added: the `.opencode/plugins/sema-policy/` plugin
   and `.claude/settings.json` (with a backup of the previous settings);
 - the project git is not modified — the system **does not touch** `.gitignore`, it only prints a reminder;
